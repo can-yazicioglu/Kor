@@ -15,7 +15,7 @@
 
 Kör is a customer-local **session-risk prototype**. It turns short-lived sign-in evidence into a **0–100 risk score**, readable reasons, and a recommendation for **MFA or human review**. It never automatically locks an account.
 
-The fictional **Vela employee portal** puts the full journey on screen: sign in, replay an attack, inspect the evidence, challenge a decision receipt, and test server-side authorization. Prepared for the **IBM Z Datathon security and privacy theme**; IBM Z execution and quantum-safe integration are future work.
+The fictional **Vela employee portal** puts the full journey on screen: sign in, replay an attack, inspect the evidence, challenge a decision receipt, and test server-side authorization. **Prize-winning IBM Z Datathon 2026 project, led by Can Yazıcıoğlu**, in the security and privacy theme; IBM Z execution and quantum-safe integration are future work.
 
 > **Prototype status:** All demonstrations and evaluations use synthetic data. The current model has no validated action thresholds, so even normal complete-context sign-ins receive a review recommendation. The improved experimental model is **blocked from release** after missing a required attack scenario. See [the evidence and limitations](#what-is-actually-validated).
 
@@ -188,3 +188,8 @@ Contributions should preserve the fixed schema, short retention and honest evalu
 **Keywords:** privacy-aware AI · cybersecurity · session risk · identity and access management · anomaly detection · adaptive authentication · explainable evidence · responsible AI · data minimization · IBM Z Datathon
 
 Maintainers: [prepared GitHub About and Topics settings](docs/repository_settings.md).
+
+
+## Author and current profile
+
+[Can Yazıcıoğlu](https://canyazicioglu.com) · [Current CV](https://canyazicioglu.com/Can_Yazicioglu_CV.pdf) · [Research](https://canyazicioglu.com/research.html) · [LinkedIn](https://www.linkedin.com/in/canyaziciogluln/) · [ORCID](https://orcid.org/0009-0002-5685-7479)
