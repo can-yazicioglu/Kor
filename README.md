@@ -15,7 +15,7 @@
 
 Kör is a customer-local **session-risk prototype**. It turns short-lived sign-in evidence into a **0–100 risk score**, readable reasons, and a recommendation for **MFA or human review**. It never automatically locks an account.
 
-The fictional **Vela employee portal** puts the full journey on screen: sign in, replay an attack, inspect the evidence, challenge a decision receipt, and test server-side authorization. **Prize-winning IBM Z Datathon 2026 project, led by Can Yazıcıoğlu**, in the security and privacy theme; IBM Z execution and quantum-safe integration are future work.
+The fictional **Vela employee portal** puts the full journey on screen: sign in, replay an attack, inspect the evidence, challenge a decision receipt, and test server-side authorization. IBM Z execution and quantum-safe integration are future work.
 
 > **Prototype status:** All demonstrations and evaluations use synthetic data. The current model has no validated action thresholds, so even normal complete-context sign-ins receive a review recommendation. The improved experimental model is **blocked from release** after missing a required attack scenario. See [the evidence and limitations](#what-is-actually-validated).
 
