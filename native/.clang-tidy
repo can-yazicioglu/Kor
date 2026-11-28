@@ -1,0 +1,28 @@
+---
+# Checks for the C scoring library. Run one clang-tidy process per file:
+#   run-clang-tidy -p build
+#   run-clang-tidy -p build-fuzz fuzz/   (a build configured with -DKOR_FUZZ=ON)
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  clang-analyzer-*,
+  misc-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -misc-include-cleaner,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-magic-numbers
+# Notes on the exclusions:
+# - The Annex K check flags every memcpy, memset and snprintf. Bounds are
+#   checked at each call instead, and Annex K is not portable.
+# - Magic numbers, identifier length and cognitive complexity are style
+#   preferences that the test tables and the SHA-256 rounds do not fit.
+# - include-cleaner does not understand the private headers under src/.
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(include/kor|src)/'
+...
