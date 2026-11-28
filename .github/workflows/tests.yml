@@ -36,3 +36,61 @@ jobs:
         run: pnpm --dir app exec playwright install --with-deps chromium
       - name: Desktop and mobile browser demonstrations
         run: pnpm --dir app test:browser
+
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Install C tools and test locales
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang clang-tidy cppcheck valgrind libclang-rt-18-dev
+          sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8
+      - name: Golden vectors match the Python reference
+        run: python native/tools/make_golden.py --check
+      - name: GCC build and tests
+        run: |
+          cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
+          cmake --build native/build
+          (cd native/build && ctest --output-on-failure)
+          native/build/kor_tests models/demo_model.json native/tests/golden_vectors.json > native/build/unit.txt
+          cat native/build/unit.txt
+          grep -q 'locale check: de_DE' native/build/unit.txt
+          grep -q 'locale check: ps_AF' native/build/unit.txt
+      - name: Clang build and tests
+        run: |
+          CC=clang cmake -S native -B native/build-clang -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
+          cmake --build native/build-clang
+          (cd native/build-clang && ctest --output-on-failure)
+      - name: AddressSanitizer and UndefinedBehaviorSanitizer
+        run: |
+          cmake -S native -B native/build-asan -DCMAKE_BUILD_TYPE=Debug -DKOR_WERROR=ON -DKOR_SANITIZE=ON
+          cmake --build native/build-asan
+          (cd native/build-asan && ctest --output-on-failure)
+          ASAN_OPTIONS=exitcode=86 UBSAN_OPTIONS=exitcode=86 python native/tools/crosscheck.py native/build-asan
+      - name: ThreadSanitizer
+        run: |
+          CC=clang cmake -S native -B native/build-tsan -DCMAKE_BUILD_TYPE=Debug -DKOR_WERROR=ON -DCMAKE_C_FLAGS=-fsanitize=thread
+          cmake --build native/build-tsan
+          (cd native/build-tsan && ctest --output-on-failure --no-tests=error -R threads)
+      - name: valgrind
+        run: valgrind --error-exitcode=1 --leak-check=full native/build/kor_tests models/demo_model.json native/tests/golden_vectors.json
+      - name: Cross-check every synthetic CSV row with Python
+        run: python native/tools/crosscheck.py native/build
+      - name: cppcheck and clang-tidy
+        run: |
+          cppcheck --enable=warning,style,performance,portability --error-exitcode=1 --std=c11 --inline-suppr -q -I native/include -I native/src native/src native/tests native/fuzz
+          run-clang-tidy -p native/build -quiet
+      - name: Fuzz each parser for 60 seconds
+        run: |
+          CC=clang cmake -S native -B native/build-fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKOR_FUZZ=ON
+          cmake --build native/build-fuzz
+          run-clang-tidy -p native/build-fuzz -quiet native/fuzz/
+          mkdir -p native/build-fuzz/corpus/json native/build-fuzz/corpus/model native/build-fuzz/corpus/features
+          cp models/demo_model.json native/build-fuzz/corpus/model/
+          native/build-fuzz/fuzz_json -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/json native/fuzz/corpus/json
+          native/build-fuzz/fuzz_model -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/model
+          native/build-fuzz/fuzz_features -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/features native/fuzz/corpus/features
