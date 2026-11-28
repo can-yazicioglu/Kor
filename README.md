@@ -110,6 +110,7 @@ Use invented values only. The published MFA code illustrates a flow; it is **not
 | **Evidence workbench** | Compare 30/60/120-second rule evidence and changes within one account/session without extending retention. |
 | **Provider boundary** | Signed, replay-protected events with separate producer/reviewer keys; recommendations only, in shadow mode. |
 | **Responsible release** | Frozen synthetic evaluations, attack-specific audit and a loader that refuses the blocked candidate. |
+| **Portable C scoring** | A C11 library and `kor-score` command line tool that reproduce the default model's scores, reasons and abstentions from its model file. [C library guide](native/README.md) |
 
 ## From sign-in to decision
 
@@ -149,6 +150,7 @@ The password reference contains **12,526 entries from two pinned password-only d
 | **Default model** | Complete-context scores are available, but no threshold met the predefined false-positive/recall targets. **Review is the current fallback, including normal logins.** |
 | **Tuning candidate** | Better synthetic ranking, but **0/108 and 0/115 scored suspicious-success sessions detected** in two final cohorts. **Release blocked; not the default model.** |
 | **Demo context safeguard** | Combined new device/network/unusual context triggers an illustrative rule. Its substantial benign VPN/travel overlap is measured; it is **disabled on trusted ingestion**. |
+| **Portable C scoring** | Matches Python bit for bit on all 20,000 synthetic CSV rows and the golden vectors, with GCC 13 and Clang 18 on x86-64 Linux. The stated tolerance is 1e-12. It has not been built or run on IBM Z or s390x. |
 | **Production and IBM Z** | No customer pilot, real IdP, IBM Z hardware execution, Secure Execution attestation or quantum-safe integration has been verified. |
 
 The evaluations use synthetic data from authored generators. They establish reproducibility and reveal failure modes; they do **not** establish real-world accuracy. [Model tuning and release decision](docs/model_tuning.md) · [Rule tradeoffs](docs/datathon_demo.md#tested-experimental-rule-and-its-tradeoff) · [Security review](docs/security_review.md)
@@ -178,6 +180,7 @@ models/        Runtime artifacts and blocked-candidate decision
 data/          Synthetic CSVs and public password-reference artifact
 experiments/   Frozen tuning protocols, evaluations and source snapshots
 tests/         Runtime, privacy, integrity and model regression tests
+native/        Portable C11 scoring library, command line tool, tests and fuzzing
 docs/          Architecture, evidence, demo guides and screenshots
 ```
 

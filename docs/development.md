@@ -29,6 +29,20 @@ Python coverage includes real ephemeral HTTP requests, signed ingestion, replay/
 
 The [GitHub Actions workflow](../.github/workflows/tests.yml) runs these suites with pinned action commits. Current recorded totals and residual risks are in the [security review](security_review.md). Passing tests are not a production security certification.
 
+## C scoring library
+
+The portable C11 library in `native/` needs CMake 3.16+ and a C compiler, and its checks need Python 3.13 with the standard library only. Build it, run its tests and compare it with the Python reference on every synthetic CSV row:
+
+```bash
+cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
+cmake --build native/build
+(cd native/build && ctest --output-on-failure)
+python3 native/tools/make_golden.py --check
+python3 native/tools/crosscheck.py native/build
+```
+
+If the Python reference changes, `python3 native/tools/make_golden.py` rewrites the golden vectors. Its model edits match exact text in `models/demo_model.json`, so a changed model also needs those edits updated first. The [C library guide](../native/README.md) lists the sanitizer, valgrind, static-analysis and fuzzing commands that the `native` CI job runs.
+
 ## Release-file verification
 
 `python scripts/preflight.py` compares 55 runtime files to the committed SHA-256 manifest, checks artifact readiness and ensures the blocked candidate is not activated. A checksum is not an authenticity signature.
