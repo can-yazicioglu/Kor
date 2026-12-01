@@ -34,6 +34,10 @@ MAX_DEMO_EVENTS = 1000
 MAX_TRUSTED_EVENTS = 4000
 MAX_BODY = 16 * 1024
 MAX_LOGIN_DELAY = 60
+# Nesting limit for JSON requests and responses and for the model, policy and tuned demo files,
+# the same as the C library reader. The risk engine deep-copies events, models and policies, and
+# copy.deepcopy() fails far below the JSON parser's own limit. Valid documents use at most seven levels.
+MAX_JSON_DEPTH = 32
 CONTEXTS = {
     'familiar': dict(hour_deviation=.768611, typical_weekday=0, geo_velocity_kmh=98.41,
                      network_familiarity='familiar', asn_category='residential', device_managed=0, device_new=0),
@@ -79,6 +83,18 @@ class RateLimiter:
         self.buckets[channel] = (tokens-cost, now)
 
 
+def _within_depth(value, limit=MAX_JSON_DEPTH):
+    """Check nesting without recursion, so a deep value cannot exhaust the stack here."""
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if depth > limit:
+            return False
+        children = item.values() if isinstance(item, dict) else item
+        pending.extend((child, depth+1) for child in children if isinstance(child, (dict, list)))
+    return True
+
+
 def strict_json(body):
     def pairs(items):
         result = {}
@@ -91,7 +107,7 @@ def strict_json(body):
         raise ValueError('Nonfinite JSON value.')
     try:
         value = json.loads(body, object_pairs_hook=pairs, parse_constant=invalid)
-        if not isinstance(value, dict):
+        if not isinstance(value, dict) or not _within_depth(value):
             raise ValueError
         return value
     except (ValueError, UnicodeError, RecursionError):
@@ -155,6 +171,9 @@ class RuntimeService:
         model_digest = None
         try:
             model, model_digest = _load_json(model_path or ROOT/'models/demo_model.json', 512*1024, with_digest=True)
+            # validate_artifact() reads this block with .get() and raises AttributeError for any other type.
+            if not isinstance(model.get('artifact_integrity'), dict):
+                raise ValueError('A model integrity checksum is required.')
             self.model = validate_artifact(model)
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             pass
@@ -502,7 +521,8 @@ class RuntimeService:
                     raise APIError(404, 'Unknown ingestion operation.')
             except APIError:
                 raise
-            except (ValueError, TypeError, KeyError):
+            # OverflowError: a JSON integer too large for a float in a numeric feature.
+            except (ValueError, TypeError, KeyError, OverflowError):
                 raise APIError(400, 'Event or review violates the trusted contract.') from None
             self.nonces[nonce] = self.now()+120
             return {'mode':'shadow_only', 'enforcement':'none', 'result':result}

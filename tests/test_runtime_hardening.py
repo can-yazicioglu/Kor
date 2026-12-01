@@ -21,8 +21,9 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from src.models.core import NUMERIC
 from src.runtime import adapter
-from src.runtime.service import APIError, CONTEXTS, RuntimeService, sign_payload
+from src.runtime.service import APIError, CONTEXTS, RuntimeService, sign_payload, strict_json
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('kor_hardening_server', ROOT/'app/serve.py')
@@ -113,6 +114,43 @@ class RuntimeHardeningTests(unittest.TestCase):
         self.trusted('events', self.event())
         self.assert_api_error(503, lambda: self.trusted('metrics', {}, self.producer_key))
 
+    def test_numbers_too_large_for_a_float_are_contract_errors(self):
+        # JSON integers have no size limit, but a float stops near 1.8e308. Converting a larger
+        # feature raised OverflowError, which the server answered with its 503 outage response.
+        for name in NUMERIC:
+            for value in (10**400, -10**400):
+                event = self.event()
+                event['features'][name] = value
+                with self.subTest(feature=name, negative=value < 0):
+                    self.assert_api_error(400, lambda: self.trusted('events', event))
+        event = self.event()
+        event['features']['attempts_1h'] = 10**400
+        body, headers = self.signed('events', event)
+        with local_server(self.runtime) as server:
+            client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+            try:
+                client.request('POST', '/api/events', body, {'Content-Type': 'application/json', **headers})
+                response = client.getresponse()
+                self.assertEqual(response.status, 400)
+                self.assertEqual(json.loads(response.read()),
+                                 {'error': 'Event or review violates the trusted contract.'})
+            finally:
+                client.close()
+        self.assertEqual(self.runtime.trusted.snapshot()['retained_events'], 0)
+        self.assertEqual(self.trusted('events', self.event())['mode'], 'shadow_only')
+
+    def test_json_nested_too_deeply_is_rejected_before_processing(self):
+        # Copying a field nested a few hundred levels deep raised RecursionError in the risk
+        # engine, which the server answered with its 503 outage response.
+        self.assertIsInstance(strict_json(b'{"a":' + b'['*31 + b']'*31 + b'}'), dict)
+        self.assert_api_error(400, lambda: strict_json(b'{"a":' + b'['*32 + b']'*32 + b'}'))
+        nested = json.loads('['*600 + ']'*600)
+        for field in ('event_id', 'features'):
+            event = self.event(**{field: nested})
+            with self.subTest(field=field):
+                self.assert_api_error(400, lambda: self.trusted('events', event))
+        self.assertEqual(self.runtime.trusted.snapshot()['retained_events'], 0)
+
     def test_public_status_does_not_disclose_shadow_aggregates(self):
         self.trusted('events', self.event())
         with local_server(self.runtime) as server:
@@ -198,7 +236,11 @@ class RuntimeHardeningTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_adapter_rejects_disallowed_fields_before_opening_a_socket(self):
+        oversized = self.event()
+        oversized['features']['geo_velocity_kmh'] = 10**400
         cases = [([], self.event(password='synthetic-private-marker')),
+                 ([], oversized),
+                 ([], self.event(event_id=json.loads('['*600 + ']'*600))),
                  (['--review'], {'event_id': str(uuid.uuid4()), 'label': 'normal', 'password': 'synthetic-private-marker'}),
                  (['--review'], {'event_id': 'not-a-uuid', 'label': 'normal'}),
                  (['--review'], {'event_id': str(uuid.uuid4()), 'label': 'automatic-success'})]
@@ -214,6 +256,7 @@ class RuntimeHardeningTests(unittest.TestCase):
                     with self.assertRaises(SystemExit) as caught:
                         adapter.main()
                 self.assertNotEqual(caught.exception.code, 0)
+                self.assertIn('Local shadow ingestion failed', error.getvalue())
                 connection.assert_not_called()
                 self.assertNotIn('synthetic-private-marker', output.getvalue()+error.getvalue())
 

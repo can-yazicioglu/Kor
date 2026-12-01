@@ -146,7 +146,7 @@ The password reference contains **12,526 entries from two pinned password-only d
 
 | Area | Current evidence and boundary |
 |---|---|
-| **Working software** | 200 Python tests, 16 HTTP/server tests, 111 JavaScript checks and 8 Chromium desktop/mobile cases recorded in the [security review](docs/security_review.md). The CI badge reports the current run. |
+| **Working software** | 204 Python tests, 16 HTTP/server tests, 111 JavaScript checks and 8 Chromium desktop/mobile cases recorded in the [security review](docs/security_review.md). The CI badge reports the current run. |
 | **Default model** | Complete-context scores are available, but no threshold met the predefined false-positive/recall targets. **Review is the current fallback, including normal logins.** |
 | **Tuning candidate** | Better synthetic ranking, but **0/108 and 0/115 scored suspicious-success sessions detected** in two final cohorts. **Release blocked; not the default model.** |
 | **Demo context safeguard** | Combined new device/network/unusual context triggers an illustrative rule. Its substantial benign VPN/travel overlap is measured; it is **disabled on trusted ingestion**. |

@@ -69,7 +69,8 @@ def main():
             raise ValueError
         # Local caller receives derived result only. No request or secret is echoed.
         print(json.dumps(value,allow_nan=False))
-    except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException):
+    # validate_event() raises OverflowError for an integer too large for a float.
+    except (ValueError, TypeError, KeyError, OverflowError, OSError, http.client.HTTPException):
         parser.exit(1, 'Local shadow ingestion failed. Check readiness and the event contract.\n')
 
 

@@ -42,7 +42,7 @@ The command reads until EOF, validates the complete allowlisted event schema **b
 
 ## HTTP authentication
 
-Only `application/json` is accepted, with one Content-Length, no transfer encoding, and at most 16 KiB. Total headers are limited to 16 KiB; ambiguous duplicate security headers, GET/HEAD bodies, Expect and non-origin-form targets are rejected. Duplicate JSON fields and nonfinite numbers are rejected. Sign the exact bytes transmitted:
+Only `application/json` is accepted, with one Content-Length, no transfer encoding, and at most 16 KiB. Total headers are limited to 16 KiB; ambiguous duplicate security headers, GET/HEAD bodies, Expect and non-origin-form targets are rejected. Duplicate JSON fields, nonfinite numbers and JSON nested more than 32 levels deep are rejected. Sign the exact bytes transmitted:
 
 ```text
 v1\n<request path>\n<unix seconds>\n<32 lowercase hex nonce>\n<body bytes>

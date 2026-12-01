@@ -14,6 +14,7 @@ from unittest.mock import patch
 import unittest
 import uuid
 
+from src.models.calibrate_reliability import seal_policy
 from src.runtime.service import RuntimeService, sign_payload, strict_json, APIError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -284,6 +285,38 @@ class RuntimeHTTPTests(unittest.TestCase):
             runtime=RuntimeService(model_path=path)
             self.assertTrue(runtime.readiness()['model_ready'])
             self.assertFalse(runtime.readiness()['policy_ready'])
+
+    def test_model_integrity_block_must_be_an_object(self):
+        # Any other type raised AttributeError, so neither the runtime nor the server could start.
+        model=json.loads((ROOT/'models/demo_model.json').read_text())
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'model.json'
+            for value in (None,'sha256',[],0,True):
+                with self.subTest(integrity=value):
+                    path.write_text(json.dumps({**model,'artifact_integrity':value}))
+                    runtime=RuntimeService(now=self.clock,model_path=path)
+                    self.assertEqual(runtime.readiness(),{'model_ready':False,'policy_ready':False,'reference_ready':True})
+        start=runtime.demo_request('start',{})
+        result=runtime.demo_request('attempt',{'demo_token':start['demo_token'],'username':'demo','password':'VelaDemo!42','context':'familiar'})
+        self.assertFalse(result['allowed_access'])
+
+    def test_artifacts_nested_too_deeply_fail_closed(self):
+        # Extra keys pass validation, and copying a deep one in the risk engine raised RecursionError.
+        nested=json.loads('['*600+']'*600)
+        model=json.loads((ROOT/'models/demo_model.json').read_text())
+        model['notes']=nested
+        encoded=json.dumps({k:v for k,v in model.items() if k!='artifact_integrity'},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+        model['artifact_integrity']['digest']=hashlib.sha256(encoded).hexdigest()
+        policy=json.loads((ROOT/'models/reliability_policy.json').read_text())
+        policy['notes']=nested
+        seal_policy(policy)
+        with tempfile.TemporaryDirectory() as folder:
+            for name,value,model_ready in (('model_path',model,False),('policy_path',policy,True)):
+                with self.subTest(artifact=name):
+                    path=Path(folder)/f'{name}.json'
+                    path.write_text(json.dumps(value))
+                    runtime=RuntimeService(now=self.clock,**{name:path})
+                    self.assertEqual(runtime.readiness(),{'model_ready':model_ready,'policy_ready':False,'reference_ready':True})
 
     def test_missing_artifacts_and_disabled_ingestion_fail_closed(self):
         missing=ROOT/'not-an-artifact.json'

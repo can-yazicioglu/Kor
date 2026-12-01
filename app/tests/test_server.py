@@ -149,8 +149,9 @@ class DemoServerTests(unittest.TestCase):
         serve._reference_module.seal_reference(incompatible)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'reference.json'
-            for value in [changed, incompatible]:
-                path.write_text(json.dumps(value))
+            nested = b'[' * 100000 + b']' * 100000  # Too deep for the JSON parser.
+            for content in [json.dumps(changed).encode(), json.dumps(incompatible).encode(), nested]:
+                path.write_bytes(content)
                 with mock.patch.object(serve, 'REFERENCE_FILE', path):
                     status, _, body = self.request('/password-reference.json')
                     self.assertEqual(status, 503)
@@ -167,7 +168,7 @@ class DemoServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'model.json'
             for body in [json.dumps(changed).encode(), json.dumps(missing).encode(),
-                         b'{invalid', b'x' * (serve.MAX_MODEL_BYTES + 1)]:
+                         b'{invalid', b'x' * (serve.MAX_MODEL_BYTES + 1), b'[' * 100000 + b']' * 100000]:
                 with self.subTest(size=len(body)):
                     path.write_bytes(body)
                     with mock.patch.object(serve, 'MODEL_FILE', path):

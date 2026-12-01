@@ -139,7 +139,8 @@ class PasswordChecker:
             if path.stat().st_size > MAX_REFERENCE_BYTES:
                 return cls(None)
             return cls(json.loads(path.read_text(encoding='utf-8')))
-        except (OSError, ValueError, UnicodeError):
+        # RecursionError: JSON nested too deeply to parse.
+        except (OSError, ValueError, UnicodeError, RecursionError):
             return cls(None)
 
     def check(self, password: str) -> dict:

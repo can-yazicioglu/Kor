@@ -57,6 +57,10 @@ class TunedReleaseTests(unittest.TestCase):
         self.write_release()
         with (self.folder/'tuned_model.json').open('a') as stream: stream.write('broken')
         with self.assertRaises(ValueError): RuntimeService(tuned_demo=True,tuned_model_dir=self.folder)
+        # An extra key nested this deep passed validation and broke every demo start.
+        model = candidate(); model['notes'] = json.loads('['*600+']'*600); seal(model)
+        self.write_release(model)
+        with self.assertRaises(ValueError): RuntimeService(tuned_demo=True,tuned_model_dir=self.folder)
 
     def test_tuned_demo_keeps_expiry_backoff_and_unknown_context(self):
         self.write_release(); now = [1800000000.]

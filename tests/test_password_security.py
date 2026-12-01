@@ -92,6 +92,8 @@ class PasswordReferenceTests(unittest.TestCase):
             self.assertFalse(PasswordChecker.from_file(path).ready)
             path.write_bytes(b' '*(4*1024*1024+1))
             self.assertFalse(PasswordChecker.from_file(path).ready)
+            path.write_bytes(b'['*100000+b']'*100000)
+            self.assertFalse(PasswordChecker.from_file(path).ready)
 
     def test_public_parser_excludes_record_like_values(self):
         payload=b'inventedunit\nunit@example.invalid\nuser:secret\n127.0.0.1\ncontrol\tvalue\n\n'

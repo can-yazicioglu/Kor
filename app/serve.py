@@ -259,7 +259,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                 verify_model_artifact(body, MAX_REFERENCE_BYTES)
                 reference = json.loads(body)
                 _reference_module.validate_reference(reference)
-            except (OSError, ValueError, TypeError, UnicodeError):
+            # RecursionError: JSON nested too deeply to parse.
+            except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
                 self.respond(503, 'text/plain; charset=utf-8', b'Password reference unavailable.', head)
                 return
             self.respond(200, 'application/json; charset=utf-8', body, head)
@@ -269,7 +270,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                 with MODEL_FILE.open('rb') as stream:
                     body = stream.read(MAX_MODEL_BYTES + 1)
                 verify_model_artifact(body)
-            except (OSError, ValueError, TypeError, UnicodeError):
+            # RecursionError: JSON nested too deeply to parse.
+            except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
                 self.respond(503, 'text/plain; charset=utf-8', b'Model unavailable.', head)
                 return
             self.respond(200, 'application/json; charset=utf-8', body, head)
