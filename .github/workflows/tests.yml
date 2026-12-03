@@ -94,3 +94,34 @@ jobs:
           native/build-fuzz/fuzz_json -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/json native/fuzz/corpus/json
           native/build-fuzz/fuzz_model -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/model
           native/build-fuzz/fuzz_features -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/features native/fuzz/corpus/features
+
+  native-s390x:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install the s390x cross compiler and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user locales
+      - name: s390x build
+        run: |
+          cmake -S native -B native/build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/s390x-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
+          cmake --build native/build-s390x
+      - name: Big-endian test locales
+        run: |
+          mkdir -p native/build-s390x/locales
+          localedef --big-endian -i de_DE -f UTF-8 native/build-s390x/locales/de_DE.UTF-8
+          localedef --big-endian -i ps_AF -f UTF-8 native/build-s390x/locales/ps_AF.UTF-8
+      - name: s390x tests under QEMU
+        run: |
+          (cd native/build-s390x && LOCPATH="$PWD/locales" ctest --output-on-failure)
+          (cd native/build-s390x && ctest --output-on-failure --no-tests=error -R threads)
+          LOCPATH="$PWD/native/build-s390x/locales" qemu-s390x -L /usr/s390x-linux-gnu native/build-s390x/kor_tests models/demo_model.json native/tests/golden_vectors.json > native/build-s390x/unit.txt
+          cat native/build-s390x/unit.txt
+          grep -q 'locale check: de_DE' native/build-s390x/unit.txt
+          grep -q 'locale check: ps_AF' native/build-s390x/unit.txt
+      - name: Cross-check every synthetic CSV row with Python under QEMU
+        run: python native/tools/crosscheck.py native/build-s390x --emulator 'qemu-s390x -L /usr/s390x-linux-gnu'
