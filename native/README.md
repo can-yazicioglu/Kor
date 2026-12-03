@@ -2,7 +2,7 @@
 
 A portable C11 library and command line tool that reproduce the scores of the default Kor model from its existing model file, `models/demo_model.json` (`els-logistic-v1`). It reimplements `predict_portable()` from `src/models/core.py` and the model checks of `validate_artifact()`, and it is tested against golden vectors written by the Python reference. It never trains, changes or calibrates the model.
 
-**Tested boundary:** x86-64 Linux (Ubuntu 24.04) with GCC 13 and Clang 18. It has not been built or run on Windows, macOS, IBM Z or s390x, and it has no production or real-world validation. Its scores carry the same synthetic-data limits as the rest of the project, described in [what is actually validated](../README.md#what-is-actually-validated).
+**Tested boundary:** x86-64 Linux (Ubuntu 24.04) with GCC 13 and Clang 18. The big-endian s390x Linux target is checked by building with the Ubuntu 24.04 GCC 13 cross compiler and running the programs under QEMU user-mode emulation on x86-64. It has not been built or run on Windows, macOS or IBM Z hardware, and it has no production or real-world validation. Its scores carry the same synthetic-data limits as the rest of the project, described in [what is actually validated](../README.md#what-is-actually-validated).
 
 ## Build and test
 
@@ -120,7 +120,7 @@ Functions that return a `kor_status` return `KOR_ERR_ARGUMENT` for a NULL pointe
 
 `native/tests/golden_vectors.json` is written by [`tools/make_golden.py`](tools/make_golden.py) from the Python reference: 248 feature cases (parity cases, synthetic CSV rows, boundaries and refusals), 38 edited models with the result Python gives for each, 9 canonical JSON cases, 2,524 `repr()` cases including every power of two, and 19 SHA-256 lengths. `python3 native/tools/make_golden.py --check` fails when the file is out of date.
 
-The stated tolerance is 1e-12 for the probability and, for each contribution, 1e-12 times the larger of 1 and the contribution's size. The risk score, the reasons, abstention and the model version must match exactly. On the tested platform every result was bit-identical, so the largest measured difference is 0. Python's `math.exp()` and the C `exp()` come from the same C library there. Another C library may differ in the last bit, which the tolerance allows for.
+The stated tolerance is 1e-12 for the probability and, for each contribution, 1e-12 times the larger of 1 and the contribution's size. The risk score, the reasons, abstention and the model version must match exactly. On x86-64 and under s390x emulation every result was bit-identical, so the largest measured difference is 0. On x86-64, Python's `math.exp()` and the C `exp()` come from the same C library. The emulated s390x programs use the s390x build of the same upstream glibc version, 2.39. Another C library may differ in the last bit, which the tolerance allows for.
 
 [`tools/crosscheck.py`](tools/crosscheck.py) runs all 20,000 rows of both synthetic CSV files through `kor-score` and compares every line with `predict_portable()`. It also checks the exit codes, line handling including the 64 KiB limit, and 199,927 random doubles from a fixed seed against `repr()`.
 
@@ -172,10 +172,32 @@ native/build-fuzz/fuzz_features -max_total_time=60 -artifact_prefix=native/build
 
 New corpus entries and any crash files stay in the git-ignored `native/build-fuzz/`.
 
+## Big-endian s390x check
+
+The `native-s390x` CI job builds the library for the s390x Linux target, the big-endian 64-bit architecture of IBM Z, with the Ubuntu GCC cross compiler. It then runs the ctest tests and the Python cross-check on an x86-64 host, with each s390x program started under QEMU user-mode emulation. The s390x target is big-endian and its plain `char` is unsigned, while x86-64 is little-endian with a signed `char`, so code that assumes a byte order or a signed `char` can pass every x86-64 check and still fail here. On Ubuntu 24.04, from the repository root:
+
+```bash
+sudo apt-get install --yes --no-install-recommends gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user locales
+cmake -S native -B native/build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/s390x-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
+cmake --build native/build-s390x
+mkdir -p native/build-s390x/locales
+localedef --big-endian -i de_DE -f UTF-8 native/build-s390x/locales/de_DE.UTF-8
+localedef --big-endian -i ps_AF -f UTF-8 native/build-s390x/locales/ps_AF.UTF-8
+(cd native/build-s390x && LOCPATH="$PWD/locales" ctest --output-on-failure)
+python3 native/tools/crosscheck.py native/build-s390x --emulator "qemu-s390x -L /usr/s390x-linux-gnu"
+```
+
+CMake finds the relative toolchain path in `native/`. The [toolchain file](cmake/s390x-linux-gnu.cmake) makes ctest start each test program through `qemu-s390x`, and `--emulator` does the same for the cross-check. The s390x C library cannot use the host's little-endian locale files, so the commands build big-endian copies of the two test locales and set `LOCPATH` for the ctest run only, since the host's own programs cannot read those copies. Without them the locale test reports that it was skipped.
+
+In a local run on Ubuntu 24.04 on 3 December 2026, with GCC 13.3 and QEMU 8.2, the build had no warnings, all 4 ctest tests passed, the unit tests ran 26,448 checks including both locales, and all 16,310 scored rows of the cross-check were bit-identical to Python. The 9 exit code cases and the 199,927 `repr()` comparisons matched too. To confirm that the job catches bugs the x86-64 checks miss, the SHA-256 code was changed to read each message word with `memcpy` and a byte swap, which is correct only on a little-endian machine. That change still passed the x86-64 GCC and Clang tests and the x86-64 cross-check, and it failed all 4 s390x tests and the s390x cross-check.
+
+The emulated run covers the byte order, the `char` sign, the s390x C library and the compiler's s390x code. It runs on the host's x86-64 Linux kernel, not on IBM Z hardware, and says nothing about speed, Secure Execution or production use on IBM Z.
+
 ## Files
 
 ```text
 include/kor/score.h   Public API
+cmake/                Toolchain file for the s390x cross build
 src/                  JSON reader and canonical writer, SHA-256, model loading and scoring, kor-score
 tests/                Unit and parity tests, thread test, golden vectors
 tools/                Golden vector generator and the Python cross-check

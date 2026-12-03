@@ -97,6 +97,6 @@ pnpm --dir app test:browser
 python3 scripts/preflight.py
 ```
 
-The C scoring library in `native/` has its own parity, sanitizer, static-analysis and fuzzing checks, listed in the [C library guide](../native/README.md).
+The C scoring library in `native/` has its own parity, sanitizer, static-analysis and fuzzing checks and a big-endian s390x run under QEMU emulation, listed in the [C library guide](../native/README.md).
 
 Use the project's configured Python environment for dependencies. Python discovery includes actual HTTP/TLS + DOM integration and focused runtime-hardening tests; regular JS tests isolate controller failures with stub responses. Playwright adds real Chromium desktop/mobile checks; screenshots are separately inspected. Provider-specific signatures/claims, actual MFA, deployment resilience, IBM Z execution and an untouched customer-local pilot remain to be tested after selecting the provider/environment. Passing the local suite does not certify production security or detection accuracy.
