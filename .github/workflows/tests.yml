@@ -56,7 +56,7 @@ jobs:
           cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
           cmake --build native/build
           (cd native/build && ctest --output-on-failure)
-          native/build/kor_tests models/demo_model.json native/tests/golden_vectors.json > native/build/unit.txt
+          native/build/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json > native/build/unit.txt
           cat native/build/unit.txt
           grep -q 'locale check: de_DE' native/build/unit.txt
           grep -q 'locale check: ps_AF' native/build/unit.txt
@@ -65,6 +65,8 @@ jobs:
           CC=clang cmake -S native -B native/build-clang -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
           cmake --build native/build-clang
           (cd native/build-clang && ctest --output-on-failure)
+          native/build-clang/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
+          python native/tools/crosscheck.py native/build-clang --exact
       - name: AddressSanitizer and UndefinedBehaviorSanitizer
         run: |
           cmake -S native -B native/build-asan -DCMAKE_BUILD_TYPE=Debug -DKOR_WERROR=ON -DKOR_SANITIZE=ON
@@ -77,9 +79,9 @@ jobs:
           cmake --build native/build-tsan
           (cd native/build-tsan && ctest --output-on-failure --no-tests=error -R threads)
       - name: valgrind
-        run: valgrind --error-exitcode=1 --leak-check=full native/build/kor_tests models/demo_model.json native/tests/golden_vectors.json
+        run: valgrind --error-exitcode=1 --leak-check=full native/build/kor_tests models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
       - name: Cross-check every synthetic CSV row with Python
-        run: python native/tools/crosscheck.py native/build
+        run: python native/tools/crosscheck.py native/build --exact
       - name: cppcheck and clang-tidy
         run: |
           cppcheck --enable=warning,style,performance,portability --error-exitcode=1 --std=c11 --inline-suppr -q -I native/include -I native/src native/src native/tests native/fuzz
@@ -89,11 +91,13 @@ jobs:
           CC=clang cmake -S native -B native/build-fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKOR_FUZZ=ON
           cmake --build native/build-fuzz
           run-clang-tidy -p native/build-fuzz -quiet native/fuzz/
-          mkdir -p native/build-fuzz/corpus/json native/build-fuzz/corpus/model native/build-fuzz/corpus/features
+          mkdir -p native/build-fuzz/corpus/json native/build-fuzz/corpus/model native/build-fuzz/corpus/features native/build-fuzz/corpus/policy
           cp models/demo_model.json native/build-fuzz/corpus/model/
+          cp models/reliability_policy.json native/build-fuzz/corpus/policy/
           native/build-fuzz/fuzz_json -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/json native/fuzz/corpus/json
           native/build-fuzz/fuzz_model -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/model
           native/build-fuzz/fuzz_features -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/features native/fuzz/corpus/features
+          native/build-fuzz/fuzz_policy -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/policy
 
   native-s390x:
     runs-on: ubuntu-24.04
@@ -119,9 +123,9 @@ jobs:
         run: |
           (cd native/build-s390x && LOCPATH="$PWD/locales" ctest --output-on-failure)
           (cd native/build-s390x && ctest --output-on-failure --no-tests=error -R threads)
-          LOCPATH="$PWD/native/build-s390x/locales" qemu-s390x -L /usr/s390x-linux-gnu native/build-s390x/kor_tests models/demo_model.json native/tests/golden_vectors.json > native/build-s390x/unit.txt
+          LOCPATH="$PWD/native/build-s390x/locales" qemu-s390x -L /usr/s390x-linux-gnu native/build-s390x/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json > native/build-s390x/unit.txt
           cat native/build-s390x/unit.txt
           grep -q 'locale check: de_DE' native/build-s390x/unit.txt
           grep -q 'locale check: ps_AF' native/build-s390x/unit.txt
       - name: Cross-check every synthetic CSV row with Python under QEMU
-        run: python native/tools/crosscheck.py native/build-s390x --emulator 'qemu-s390x -L /usr/s390x-linux-gnu'
+        run: python native/tools/crosscheck.py native/build-s390x --exact --emulator 'qemu-s390x -L /usr/s390x-linux-gnu'
