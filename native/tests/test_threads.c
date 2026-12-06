@@ -1,10 +1,10 @@
 /*
- * Shares one loaded model between several threads that parse and score the
- * same attempts, and checks every result against a single-threaded run made
- * first. Built where POSIX threads exist. Run it under ThreadSanitizer to
- * look for data races:
+ * Shares one loaded model and reliability policy between several threads
+ * that parse, score and calibrate the same attempts, and checks every result
+ * against a single-threaded run made first. Built where POSIX threads exist.
+ * Run it under ThreadSanitizer to look for data races:
  *
- *   kor_thread_tests MODEL.json
+ *   kor_thread_tests MODEL.json POLICY.json
  */
 #include <pthread.h>
 #include <stdint.h>
@@ -20,9 +20,11 @@
 #define LINE_SIZE 512
 
 static kor_model *model;
+static kor_policy *policy;
 static char lines[ATTEMPT_COUNT][LINE_SIZE];
 static kor_status expected_status[ATTEMPT_COUNT];
 static kor_result expected[ATTEMPT_COUNT];
+static kor_calibrated expected_calibrated[ATTEMPT_COUNT];
 
 static const char *const networks[] = {"familiar", "unfamiliar", "office"};
 static const char *const asns[] = {"residential", "business", "cloud", "vpn", "unknown"};
@@ -54,16 +56,27 @@ static int same_result(const kor_result *a, const kor_result *b)
     return 1;
 }
 
-/* Parses and scores one line, as kor-score does. */
-static kor_status score_line(const char *line, kor_result *result)
+static int same_calibrated(const kor_calibrated *a, const kor_calibrated *b)
+{
+    return a->risk_score == b->risk_score && to_bits(a->probability) == to_bits(b->probability) &&
+           a->action == b->action;
+}
+
+/* Parses, scores and calibrates one line, as kor-score --policy does. */
+static kor_status score_line(const char *line, kor_result *result, kor_calibrated *calibrated)
 {
     kor_features features;
     kor_status status = kor_features_parse(line, strlen(line), &features);
+    memset(calibrated, 0, sizeof *calibrated);
     if (status != KOR_OK) {
         memset(result, 0, sizeof *result);
         return status;
     }
-    return kor_score(model, &features, result);
+    status = kor_score(model, &features, result);
+    if (status == KOR_OK && kor_calibrate(policy, result->probability, calibrated) != KOR_OK) {
+        return KOR_ABSTAIN;
+    }
+    return status;
 }
 
 static int make_lines(void)
@@ -93,8 +106,11 @@ static void *worker(void *argument)
         for (i = 0; i < ATTEMPT_COUNT; i++) {
             int index = (i + round * 37) % ATTEMPT_COUNT;
             kor_result result;
-            kor_status status = score_line(lines[index], &result);
-            if (status != expected_status[index] || (status == KOR_OK && !same_result(&result, &expected[index]))) {
+            kor_calibrated calibrated;
+            kor_status status = score_line(lines[index], &result, &calibrated);
+            if (status != expected_status[index] ||
+                (status == KOR_OK && (!same_result(&result, &expected[index]) ||
+                                      !same_calibrated(&calibrated, &expected_calibrated[index])))) {
                 (*mismatches)++;
             }
         }
@@ -102,22 +118,38 @@ static void *worker(void *argument)
     return NULL;
 }
 
-static int load_model(const char *path)
+/* Reads a whole file of at most limit bytes into a new buffer, or returns NULL. */
+static char *read_whole(const char *path, size_t limit, size_t *length)
 {
     FILE *file = fopen(path, "rb");
-    char *text = malloc(KOR_MAX_MODEL_BYTES + 1);
-    size_t length = 0;
+    char *text = malloc(limit + 1);
     int failed = file == NULL || text == NULL;
+    *length = 0;
     if (!failed) {
-        length = fread(text, 1, KOR_MAX_MODEL_BYTES + 1, file);
-        failed = ferror(file) || length > KOR_MAX_MODEL_BYTES;
+        *length = fread(text, 1, limit + 1, file);
+        failed = ferror(file) || *length > limit;
     }
     if (file != NULL && fclose(file) != 0) {
         failed = 1;
     }
-    if (!failed && kor_model_load(text, length, &model) != KOR_OK) {
-        failed = 1;
+    if (failed) {
+        free(text);
+        return NULL;
     }
+    return text;
+}
+
+static int load_artifacts(const char *model_path, const char *policy_path)
+{
+    size_t length;
+    char *text = read_whole(model_path, KOR_MAX_MODEL_BYTES, &length);
+    int failed = text == NULL || kor_model_load(text, length, &model) != KOR_OK;
+    free(text);
+    if (failed) {
+        return -1;
+    }
+    text = read_whole(policy_path, KOR_MAX_POLICY_BYTES, &length);
+    failed = text == NULL || kor_policy_load(text, length, model, &policy) != KOR_OK;
     free(text);
     return failed ? -1 : 0;
 }
@@ -130,17 +162,18 @@ int main(int argc, char **argv)
     int total = 0;
     int scored = 0;
     int i;
-    if (argc != 2) {
-        (void)fputs("usage: kor_thread_tests MODEL.json\n", stderr);
+    if (argc != 3) {
+        (void)fputs("usage: kor_thread_tests MODEL.json POLICY.json\n", stderr);
         return 2;
     }
-    if (load_model(argv[1]) != 0 || make_lines() != 0) {
-        (void)fputs("cannot load the model\n", stderr);
+    if (load_artifacts(argv[1], argv[2]) != 0 || make_lines() != 0) {
+        (void)fputs("cannot load the model and policy\n", stderr);
+        kor_policy_free(policy);
         kor_model_free(model);
         return 2;
     }
     for (i = 0; i < ATTEMPT_COUNT; i++) {
-        expected_status[i] = score_line(lines[i], &expected[i]);
+        expected_status[i] = score_line(lines[i], &expected[i], &expected_calibrated[i]);
         scored += expected_status[i] == KOR_OK;
     }
     for (i = 0; i < THREAD_COUNT; i++) {
@@ -155,9 +188,10 @@ int main(int argc, char **argv)
         }
         total += mismatches[i];
     }
+    kor_policy_free(policy);
     kor_model_free(model);
-    if (printf("%d threads scored %d lines each (%d of %d attempts in contract): %d mismatches\n", started,
-               ROUND_COUNT * ATTEMPT_COUNT, scored, ATTEMPT_COUNT, total) < 0 ||
+    if (printf("%d threads scored and calibrated %d lines each (%d of %d attempts in contract): %d mismatches\n",
+               started, ROUND_COUNT * ATTEMPT_COUNT, scored, ATTEMPT_COUNT, total) < 0 ||
         fflush(stdout) != 0) {
         return 1;
     }

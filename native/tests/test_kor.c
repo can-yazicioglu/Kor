@@ -1,14 +1,20 @@
 /*
  * Unit and parity tests for the Kor C scoring library.
  *
- *   kor_tests MODEL.json GOLDEN.json   run every test
- *   kor_tests --repr-dump COUNT SEED   print "bits repr" lines for a Python cross-check
+ *   kor_tests [--exact] MODEL.json GOLDEN.json [POLICY.json]   run every test
+ *   kor_tests --repr-dump COUNT SEED                           print "bits repr" lines for a Python cross-check
  *
  * GOLDEN.json is written by native/tools/make_golden.py from the Python
- * reference implementation.
+ * reference implementation. POLICY.json is the reliability policy made for
+ * MODEL.json. The build sets KOR_TEST_POLICY to the committed policy, which
+ * is then used when POLICY.json is left out. Results must be within the
+ * stated tolerance. With --exact, every probability, contribution and
+ * calibrated probability must also be bit-identical to Python's, which holds
+ * where the C library's exp() and log() match the ones that wrote GOLDEN.json.
  */
 #include <float.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <locale.h>
 #include <math.h>
 #include <stdarg.h>
@@ -26,6 +32,8 @@ static unsigned long failure_count;
 static int output_failed;
 static double max_probability_difference;
 static double max_contribution_difference;
+static double max_calibrated_difference;
+static int require_identical; /* --exact */
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PRINTF_LIKE(string_index, first_index) __attribute__((__format__(__printf__, string_index, first_index)))
@@ -477,6 +485,18 @@ static void test_canonical(const kj_document *golden)
     free(output.data);
 }
 
+/* Copies the value of the first "digest": "..." member of an artifact text. Returns 0 when there is one. */
+static int stored_digest(const char *text, char digest[KOR_SHA256_HEX_LENGTH + 1])
+{
+    const char *marker = strstr(text, "\"digest\": \"");
+    if (marker == NULL || strlen(marker + 11) < KOR_SHA256_HEX_LENGTH) {
+        return -1;
+    }
+    memcpy(digest, marker + 11, KOR_SHA256_HEX_LENGTH);
+    digest[KOR_SHA256_HEX_LENGTH] = '\0';
+    return 0;
+}
+
 /* Applies one golden model edit: the find/replace text and, when present, the digest Python computed for it. */
 static char *edited_model(const char *model, size_t length, const char *find, const char *replace, const char *old_digest,
                           const char *new_digest, size_t *edited_length)
@@ -506,18 +526,24 @@ static char *edited_model(const char *model, size_t length, const char *find, co
     return output.data;
 }
 
-static kor_status status_named(const kj_value *name)
+/* The status that a golden "expected" value names. A policy has its own contract and integrity statuses. */
+static kor_status status_named(const kj_value *name, int policy)
 {
     static const struct {
         const char *name;
-        kor_status status;
+        kor_status model_status;
+        kor_status policy_status;
     } names[] = {
-        {"ok", KOR_OK}, {"contract", KOR_ERR_CONTRACT}, {"integrity", KOR_ERR_INTEGRITY}, {"json", KOR_ERR_JSON},
+        {"ok", KOR_OK, KOR_OK},
+        {"contract", KOR_ERR_CONTRACT, KOR_ERR_POLICY_CONTRACT},
+        {"integrity", KOR_ERR_INTEGRITY, KOR_ERR_POLICY_INTEGRITY},
+        {"json", KOR_ERR_JSON, KOR_ERR_JSON},
+        {"policy_model", KOR_ERR_POLICY_MODEL, KOR_ERR_POLICY_MODEL},
     };
     size_t i;
     for (i = 0; i < sizeof names / sizeof names[0]; i++) {
         if (kj_is_string(name, names[i].name)) {
-            return names[i].status;
+            return policy ? names[i].policy_status : names[i].model_status;
         }
     }
     report(stderr, "golden vectors: unknown status\n");
@@ -594,15 +620,13 @@ static void test_model_loading(const char *model_text, size_t model_length, cons
           "models/demo_model.json changed: update the model edits in native/tools/make_golden.py and rerun it");
     {
         /* Pull the stored digest out of the model text for the edits below. */
-        const char *marker = strstr(model_text, "\"digest\": \"");
-        char old_digest[2 * KOR_SHA256_SIZE + 1];
-        CHECK(marker != NULL, "model digest field");
-        if (marker == NULL) {
+        char old_digest[KOR_SHA256_HEX_LENGTH + 1];
+        int found = stored_digest(model_text, old_digest) == 0;
+        CHECK(found, "model digest field");
+        if (!found) {
             free(copy);
             return;
         }
-        memcpy(old_digest, marker + 11, KOR_SHA256_HEX_LENGTH);
-        old_digest[KOR_SHA256_HEX_LENGTH] = '\0';
         for (i = 0; i < cases->length; i++) {
             const kj_value *entry = item(golden, cases, i);
             const kj_value *new_digest = member(golden, entry, "digest");
@@ -610,7 +634,7 @@ static void test_model_loading(const char *model_text, size_t model_length, cons
             char *edited = edited_model(model_text, model_length, member(golden, entry, "find")->text,
                                         member(golden, entry, "replace")->text, old_digest,
                                         new_digest->type == KJ_STRING ? new_digest->text : NULL, &length);
-            kor_status expected = status_named(member(golden, entry, "expected"));
+            kor_status expected = status_named(member(golden, entry, "expected"), 0);
             kor_status status;
             CHECK(edited != NULL, "model edit %s could not be applied", member(golden, entry, "name")->text);
             if (edited == NULL) {
@@ -727,6 +751,10 @@ static void test_scoring(const kor_model *model, const kj_document *golden, cons
             CHECK(result.risk_score == (int)member(golden, expected, "risk_score")->number, "%s %s: risk score %d", phase,
                   name, result.risk_score);
             CHECK(difference <= probability_tolerance, "%s %s: probability differs by %g", phase, name, difference);
+            if (require_identical) {
+                CHECK(to_bits(result.probability) == to_bits(member(golden, expected, "probability")->number),
+                      "%s %s: probability is not bit-identical", phase, name);
+            }
             CHECK(same_reasons(&result, golden, member(golden, expected, "reasons")), "%s %s: reasons differ (%s)",
                   phase, name, result.reasons[0]);
             for (j = 0; j < KOR_FEATURE_COUNT; j++) {
@@ -737,6 +765,10 @@ static void test_scoring(const kor_model *model, const kj_document *golden, cons
                 }
                 CHECK(gap <= contribution_tolerance * fmax(1.0, fabs(wanted)), "%s %s: contribution %zu differs by %g",
                       phase, name, j, gap);
+                if (require_identical) {
+                    CHECK(to_bits(result.contributions[j]) == to_bits(wanted),
+                          "%s %s: contribution %zu is not bit-identical", phase, name, j);
+                }
             }
         }
     }
@@ -751,7 +783,7 @@ static void test_api(const kor_model *model)
     CHECK(strcmp(kor_feature_name(KOR_DEVICE_NEW), "device_new") == 0, "last feature name");
     /* NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): out of range on purpose. */
     CHECK(kor_feature_name((kor_feature)KOR_FEATURE_COUNT) == NULL, "feature name out of range");
-    for (status = KOR_OK; status <= KOR_ERR_INTEGRITY; status++) {
+    for (status = KOR_OK; status <= KOR_ERR_POLICY_MODEL; status++) {
         CHECK(strlen(kor_status_string((kor_status)status)) > 1, "status %d has a description", status);
     }
     CHECK(strcmp(kor_status_string((kor_status)99), "unknown status") == 0, "unknown status text");
@@ -796,12 +828,351 @@ static void test_api(const kor_model *model)
     kor_model_free(NULL);
 }
 
+/* Checks kor_calibrate() against one golden [raw probability, calibrated probability, calibrated score]. */
+static void check_calibration(const kor_policy *policy, const kj_document *golden, const kj_value *entry,
+                              double tolerance, const char *phase)
+{
+    double raw = item(golden, entry, 0)->number;
+    const kj_value *expected = item(golden, entry, 1);
+    int wanted = expected->type == KJ_NULL ? 0 : (int)item(golden, entry, 2)->number;
+    kor_calibrated calibrated;
+    kor_status status = kor_calibrate(policy, raw, &calibrated);
+    if (expected->type == KJ_NULL) {
+        CHECK(status == KOR_ABSTAIN && calibrated.risk_score == 0 && calibrated.probability == 0.0 &&
+                  calibrated.action == KOR_ACTION_REVIEW_UNSCORED,
+              "%s: calibrating %a should abstain, got %s", phase, raw, kor_status_string(status));
+        return;
+    }
+    CHECK(status == KOR_OK, "%s: calibrating %a returned %s", phase, raw, kor_status_string(status));
+    if (status == KOR_OK) {
+        double difference = fabs(calibrated.probability - expected->number);
+        if (difference > max_calibrated_difference) {
+            max_calibrated_difference = difference;
+        }
+        CHECK(difference <= tolerance, "%s: calibrated probability of %a differs by %g", phase, raw, difference);
+        if (require_identical) {
+            CHECK(to_bits(calibrated.probability) == to_bits(expected->number),
+                  "%s: calibrated probability of %a is not bit-identical", phase, raw);
+        }
+        /*
+         * Many cases sit right at a step of the score. A C library whose
+         * log() or exp() differs in the last bit may land one step away
+         * there, but only as its own probability rounds. --exact leaves no
+         * room for that, since the probability must then be identical.
+         */
+        CHECK(calibrated.risk_score == wanted ||
+                  (difference > 0.0 && abs(calibrated.risk_score - wanted) == 1 &&
+                   calibrated.risk_score == (int)floor(100.0 * calibrated.probability + 0.5)),
+              "%s: calibrated score of %a is %d, not %d", phase, raw, calibrated.risk_score, wanted);
+        CHECK(calibrated.action == kor_policy_action(policy, calibrated.risk_score), "%s: action for %a", phase, raw);
+    }
+}
+
+static void test_calibration(const kor_policy *policy, const kj_document *golden, const char *phase)
+{
+    const kj_value *root = kj_root(golden);
+    const kj_value *cases = member(golden, root, "calibration_cases");
+    double tolerance = member(golden, member(golden, root, "tolerance"), "calibrated_absolute")->number;
+    size_t index;
+    for (index = cases->first; index != KJ_NONE; index = kj_child(golden, index)->next) {
+        check_calibration(policy, golden, kj_child(golden, index), tolerance, phase);
+    }
+}
+
+/* Replaces the first match of find in a NUL-terminated text. Returns a new text, or NULL. */
+static char *replaced(const char *text, const kj_value *find, const kj_value *replace, size_t *length)
+{
+    buffer output = {NULL, 0, 0};
+    const char *at = strstr(text, find->text);
+    if (at == NULL || buffer_sink(&output, text, (size_t)(at - text)) != 0 ||
+        buffer_sink(&output, replace->text, replace->length) != 0 ||
+        buffer_sink(&output, at + find->length, strlen(at + find->length)) != 0) {
+        free(output.data);
+        return NULL;
+    }
+    *length = output.length;
+    return output.data;
+}
+
+/* Applies the [find, replace] pairs of one golden policy edit in order, then its new digest when it has one. */
+static char *edited_policy(const char *policy, const kj_document *golden, const kj_value *edits,
+                           const char *old_digest, const kj_value *new_digest, size_t *edited_length)
+{
+    buffer copy = {NULL, 0, 0};
+    char *text;
+    size_t length;
+    size_t index;
+    if (buffer_sink(&copy, policy, strlen(policy)) != 0) {
+        free(copy.data);
+        return NULL;
+    }
+    text = copy.data;
+    length = copy.length;
+    for (index = edits->first; index != KJ_NONE && text != NULL; index = kj_child(golden, index)->next) {
+        const kj_value *edit = kj_child(golden, index);
+        char *next = replaced(text, item(golden, edit, 0), item(golden, edit, 1), &length);
+        free(text);
+        text = next;
+    }
+    if (text != NULL && new_digest->type == KJ_STRING) {
+        char *digest = strstr(text, old_digest);
+        if (digest == NULL || new_digest->length != KOR_SHA256_HEX_LENGTH) {
+            free(text);
+            return NULL;
+        }
+        memcpy(digest, new_digest->text, KOR_SHA256_HEX_LENGTH);
+    }
+    if (text != NULL) {
+        *edited_length = length;
+    }
+    return text;
+}
+
+/* The policy gives the actions of the golden runs: [first score, action] wherever the action changes. */
+static int same_actions(const kor_policy *policy, const kj_document *golden, const kj_value *runs)
+{
+    const char *wanted = NULL;
+    size_t next = 0;
+    int score;
+    for (score = 0; score <= 100; score++) {
+        const char *name = kor_action_name(kor_policy_action(policy, score));
+        if (next < runs->length && (int)item(golden, item(golden, runs, next), 0)->number == score) {
+            wanted = item(golden, item(golden, runs, next), 1)->text;
+            next++;
+        }
+        if (name == NULL || wanted == NULL || strcmp(name, wanted) != 0) {
+            return 0;
+        }
+    }
+    return next == runs->length;
+}
+
+/* Two policies give the same version, the same actions and bit-identical calibrations. */
+static int same_policy(const kor_policy *a, const kor_policy *b)
+{
+    int score;
+    int i;
+    for (score = -1; score <= 101; score++) {
+        if (kor_policy_action(a, score) != kor_policy_action(b, score)) {
+            return 0;
+        }
+    }
+    for (i = 0; i <= 64; i++) {
+        kor_calibrated first;
+        kor_calibrated second;
+        kor_status status = kor_calibrate(a, i / 64.0, &first);
+        if (status != kor_calibrate(b, i / 64.0, &second) ||
+            to_bits(first.probability) != to_bits(second.probability) || first.risk_score != second.risk_score ||
+            first.action != second.action) {
+            return 0;
+        }
+    }
+    return strcmp(kor_policy_version(a), kor_policy_version(b)) == 0;
+}
+
+static void test_policy_loading(const kor_model *model, const char *policy_text, size_t policy_length,
+                                const kj_document *golden)
+{
+    const kj_value *root = kj_root(golden);
+    const kj_value *cases = member(golden, root, "policy_cases");
+    double tolerance = member(golden, member(golden, root, "tolerance"), "calibrated_absolute")->number;
+    kor_policy *policy = NULL;
+    kor_policy *original = NULL;
+    char digest[KOR_SHA256_HEX_LENGTH + 1];
+    char old_digest[KOR_SHA256_HEX_LENGTH + 1];
+    char *copy;
+    size_t accepted_flips = 0;
+    size_t index;
+    size_t i;
+    CHECK(kor_policy_load(policy_text, policy_length, model, &policy) == KOR_OK, "the committed policy must load");
+    CHECK(policy != NULL && kj_is_string(member(golden, root, "policy_version"), kor_policy_version(policy)),
+          "policy version");
+    kor_policy_free(policy);
+    policy = NULL;
+    sha256_hex(policy_text, policy_length, 4096, digest);
+    CHECK(kj_is_string(member(golden, root, "policy_sha256"), digest),
+          "models/reliability_policy.json changed: update the policy edits in native/tools/make_golden.py, rerun it");
+    if (strlen(policy_text) != policy_length || stored_digest(policy_text, old_digest) != 0) {
+        CHECK(0, "the policy text must have a digest field and no NUL byte");
+        return;
+    }
+    for (index = cases->first; index != KJ_NONE; index = kj_child(golden, index)->next) {
+        const kj_value *entry = kj_child(golden, index);
+        const char *name = member(golden, entry, "name")->text;
+        kor_status expected = status_named(member(golden, entry, "expected"), 1);
+        size_t length = 0;
+        char *edited = edited_policy(policy_text, golden, member(golden, entry, "edits"), old_digest,
+                                     member(golden, entry, "digest"), &length);
+        kor_status status;
+        CHECK(edited != NULL, "policy edit '%s' could not be applied", name);
+        if (edited == NULL) {
+            continue;
+        }
+        status = kor_policy_load(edited, length, model, &policy);
+        CHECK(status == expected, "policy edit '%s' returned %s", name, kor_status_string(status));
+        CHECK((status == KOR_OK) == (policy != NULL), "a policy is returned exactly on success");
+        if (status == KOR_OK && expected == KOR_OK) {
+            const kj_value *probes = member(golden, entry, "calibrated");
+            size_t probe;
+            CHECK(kj_is_string(member(golden, entry, "version"), kor_policy_version(policy)),
+                  "policy edit '%s': version", name);
+            CHECK(same_actions(policy, golden, member(golden, entry, "actions")), "policy edit '%s': actions", name);
+            for (probe = probes->first; probe != KJ_NONE; probe = kj_child(golden, probe)->next) {
+                check_calibration(policy, golden, kj_child(golden, probe), tolerance, name);
+            }
+        }
+        kor_policy_free(policy);
+        policy = NULL;
+        free(edited);
+    }
+    /* Every proper prefix of the file is incomplete JSON. */
+    for (i = 0; i + 1 < policy_length; i++) {
+        kor_status status = kor_policy_load(policy_text, i, model, &policy);
+        CHECK(status == KOR_ERR_JSON && policy == NULL, "policy prefix of %zu bytes returned %s", i,
+              kor_status_string(status));
+        kor_policy_free(policy);
+        policy = NULL;
+    }
+    /*
+     * As for the model, flipping the lowest bit of any single byte is
+     * detected, unless it spells the same double, and then the policy must
+     * act and calibrate exactly as the original does.
+     */
+    copy = malloc(policy_length + 1);
+    if (copy == NULL || kor_policy_load(policy_text, policy_length, model, &original) != KOR_OK) {
+        CHECK(0, "the committed policy must load");
+        free(copy);
+        return;
+    }
+    memcpy(copy, policy_text, policy_length);
+    for (i = 0; i < policy_length; i++) {
+        kor_status status;
+        copy[i] = (char)(copy[i] ^ 1);
+        status = kor_policy_load(copy, policy_length, model, &policy);
+        if (status == KOR_OK) {
+            accepted_flips++;
+            CHECK(policy_text[i] >= '0' && policy_text[i] <= '9' && same_policy(original, policy),
+                  "flipping policy byte %zu changed the policy without being detected", i);
+        } else {
+            CHECK(policy == NULL, "no policy is returned on failure");
+        }
+        kor_policy_free(policy);
+        policy = NULL;
+        copy[i] = policy_text[i];
+    }
+    report(stdout, "policy byte flips: %zu of %zu rejected, the other %zu spell the same doubles\n",
+           policy_length - accepted_flips, policy_length, accepted_flips);
+    kor_policy_free(original);
+    free(copy);
+}
+
+/* The committed policy applies only to the exact model file it names, so edited models that load must refuse it. */
+static void test_policy_binding(const char *model_text, size_t model_length, const char *policy_text,
+                                size_t policy_length, const kj_document *golden)
+{
+    const kj_value *cases = member(golden, kj_root(golden), "binding_cases");
+    char old_digest[KOR_SHA256_HEX_LENGTH + 1];
+    size_t index;
+    if (stored_digest(model_text, old_digest) != 0) {
+        CHECK(0, "model digest field");
+        return;
+    }
+    for (index = cases->first; index != KJ_NONE; index = kj_child(golden, index)->next) {
+        const kj_value *entry = kj_child(golden, index);
+        const char *name = member(golden, entry, "name")->text;
+        const kj_value *new_digest = member(golden, entry, "digest");
+        kor_status expected = status_named(member(golden, entry, "expected"), 1);
+        kor_model *model = NULL;
+        kor_policy *policy = NULL;
+        size_t length = 0;
+        char *edited = edited_model(model_text, model_length, member(golden, entry, "find")->text,
+                                    member(golden, entry, "replace")->text, old_digest,
+                                    new_digest->type == KJ_STRING ? new_digest->text : NULL, &length);
+        kor_status status;
+        CHECK(edited != NULL, "binding edit '%s' could not be applied", name);
+        if (edited == NULL) {
+            continue;
+        }
+        status = kor_model_load(edited, length, &model);
+        CHECK(status == KOR_OK, "binding edit '%s': the edited model returned %s", name, kor_status_string(status));
+        if (status == KOR_OK) {
+            status = kor_policy_load(policy_text, policy_length, model, &policy);
+            CHECK(status == expected, "binding edit '%s' returned %s", name, kor_status_string(status));
+            CHECK((status == KOR_OK) == (policy != NULL), "a policy is returned exactly on success");
+        }
+        /* A policy keeps no reference to the model it was checked against. */
+        kor_model_free(model);
+        if (policy != NULL) {
+            kor_calibrated calibrated;
+            CHECK(kor_calibrate(policy, 0.5, &calibrated) == KOR_OK, "a policy outlives its model");
+        }
+        kor_policy_free(policy);
+        free(edited);
+    }
+}
+
+static void test_policy_api(const kor_model *model, const char *policy_text, size_t policy_length)
+{
+    static const char *const names[] = {"review_unscored", "monitor", "mfa", "review"};
+    const double refused[] = {NAN, INFINITY, -INFINITY, -DBL_TRUE_MIN, 1.0 + DBL_EPSILON};
+    kor_policy *policy = NULL;
+    kor_policy *other;
+    kor_calibrated calibrated;
+    size_t i;
+    CHECK(kor_policy_load(policy_text, policy_length, model, &policy) == KOR_OK, "the committed policy must load");
+    if (policy == NULL) {
+        return;
+    }
+    for (i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        memset(&calibrated, 0x5A, sizeof calibrated);
+        CHECK(kor_calibrate(policy, refused[i], &calibrated) == KOR_ABSTAIN && calibrated.risk_score == 0 &&
+                  calibrated.probability == 0.0 && calibrated.action == KOR_ACTION_REVIEW_UNSCORED,
+              "calibrating refused probability %zu", i);
+    }
+    CHECK(kor_calibrate(policy, -0.0, &calibrated) == KOR_OK && calibrated.risk_score == 0 &&
+              calibrated.action == KOR_ACTION_REVIEW,
+          "negative zero is a probability");
+    CHECK(kor_calibrate(NULL, 0.5, &calibrated) == KOR_ERR_ARGUMENT, "NULL policy");
+    CHECK(kor_calibrate(policy, 0.5, NULL) == KOR_ERR_ARGUMENT, "NULL calibration output");
+    CHECK(kor_policy_action(NULL, 50) == KOR_ACTION_REVIEW_UNSCORED, "action without a policy");
+    CHECK(kor_policy_action(policy, -1) == KOR_ACTION_REVIEW_UNSCORED &&
+              kor_policy_action(policy, 101) == KOR_ACTION_REVIEW_UNSCORED &&
+              kor_policy_action(policy, INT_MIN) == KOR_ACTION_REVIEW_UNSCORED &&
+              kor_policy_action(policy, INT_MAX) == KOR_ACTION_REVIEW_UNSCORED,
+          "scores outside 0 to 100 are unscored");
+    CHECK(kor_policy_action(policy, 0) == KOR_ACTION_REVIEW && kor_policy_action(policy, 100) == KOR_ACTION_REVIEW,
+          "without an MFA threshold every score needs review");
+    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+        const char *name = kor_action_name((kor_action)i);
+        CHECK(name != NULL && strcmp(name, names[i]) == 0, "action name %zu", i);
+    }
+    /* NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): out of range on purpose. */
+    CHECK(kor_action_name((kor_action)4) == NULL, "action name out of range");
+    /* On failure the output is NULL, whatever it held before. */
+    other = policy;
+    CHECK(kor_policy_load(NULL, 0, model, &other) == KOR_ERR_ARGUMENT && other == NULL, "NULL policy text");
+    other = policy;
+    CHECK(kor_policy_load(policy_text, policy_length, NULL, &other) == KOR_ERR_ARGUMENT && other == NULL, "NULL model");
+    CHECK(kor_policy_load(policy_text, policy_length, model, NULL) == KOR_ERR_ARGUMENT, "NULL policy output");
+    CHECK(kor_policy_load(policy_text, KOR_MAX_POLICY_BYTES + 1, model, &other) == KOR_ERR_TOO_LARGE && other == NULL,
+          "oversized policy");
+    CHECK(kor_policy_load("[]", 2, model, &other) == KOR_ERR_POLICY_CONTRACT && other == NULL, "array policy");
+    CHECK(kor_policy_load("{}", 2, model, &other) == KOR_ERR_POLICY_CONTRACT && other == NULL, "empty policy");
+    CHECK(kor_policy_load("\xef\xbb\xbf{}", 5, model, &other) == KOR_ERR_POLICY_CONTRACT && other == NULL,
+          "a leading byte order mark is ignored");
+    CHECK(kor_policy_load("{\"a\":", 5, model, &other) == KOR_ERR_JSON && other == NULL, "incomplete policy");
+    CHECK(kor_policy_version(NULL) == NULL, "version of NULL");
+    kor_policy_free(policy);
+    kor_policy_free(NULL);
+}
+
 /*
  * Runs the scoring and repr() tests again under every installed locale from
  * the list whose decimal point is not '.', once per distinct decimal point:
  * a comma in de_DE and fr_FR, and the two-byte U+066B in ps_AF.
  */
-static void test_locale(const char *model_text, size_t model_length, const kj_document *golden)
+static void test_locale(const char *model_text, size_t model_length, const char *policy_text, size_t policy_length,
+                        const kj_document *golden)
 {
     static const char *const names[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "ps_AF.UTF-8",
                                         "ps_AF.utf8",  "German_Germany.1252", "de_DE", "fr_FR"};
@@ -811,6 +1182,7 @@ static void test_locale(const char *model_text, size_t model_length, const kj_do
     for (i = 0; i < sizeof names / sizeof names[0] && tested_count < 8; i++) {
         const struct lconv *conventions;
         kor_model *model = NULL;
+        kor_policy *policy = NULL;
         size_t j;
         int seen = 0;
         if (setlocale(LC_ALL, names[i]) == NULL) {
@@ -831,8 +1203,14 @@ static void test_locale(const char *model_text, size_t model_length, const kj_do
         CHECK(kor_model_load(model_text, model_length, &model) == KOR_OK, "model loads under %s", names[i]);
         if (model != NULL) {
             test_scoring(model, golden, names[i]);
+            CHECK(kor_policy_load(policy_text, policy_length, model, &policy) == KOR_OK, "policy loads under %s",
+                  names[i]);
+        }
+        if (policy != NULL) {
+            test_calibration(policy, golden, names[i]);
         }
         test_repr(golden);
+        kor_policy_free(policy);
         kor_model_free(model);
     }
     CHECK(setlocale(LC_ALL, "C") != NULL, "the C locale is always available");
@@ -896,23 +1274,44 @@ static int repr_dump(const char *count_text, const char *seed_text)
     return fflush(stdout) == 0 ? 0 : 1;
 }
 
+#ifdef KOR_TEST_POLICY
+#define DEFAULT_POLICY KOR_TEST_POLICY
+#else
+#define DEFAULT_POLICY NULL
+#endif
+
 int main(int argc, char **argv)
 {
     char *model_text = NULL;
     char *golden_text = NULL;
+    char *policy_text = NULL;
     size_t model_length = 0;
     size_t golden_length = 0;
+    size_t policy_length = 0;
+    const char *policy_path;
+    char *const *paths = argv + 1;
+    int path_count = argc - 1;
     kj_document golden;
     kor_model *model = NULL;
+    kor_policy *policy = NULL;
     if (argc == 4 && strcmp(argv[1], "--repr-dump") == 0) {
         return repr_dump(argv[2], argv[3]);
     }
-    if (argc != 3) {
-        report(stderr, "usage: kor_tests MODEL.json GOLDEN.json | --repr-dump COUNT SEED\n");
+    if (path_count > 0 && strcmp(paths[0], "--exact") == 0) {
+        require_identical = 1;
+        paths++;
+        path_count--;
+    }
+    policy_path = path_count == 3 ? paths[2] : DEFAULT_POLICY;
+    if ((path_count != 2 && path_count != 3) || policy_path == NULL) {
+        report(stderr, "usage: kor_tests [--exact] MODEL.json GOLDEN.json [POLICY.json] | --repr-dump COUNT SEED\n");
         return 2;
     }
-    if (read_file(argv[1], &model_text, &model_length) != 0 || read_file(argv[2], &golden_text, &golden_length) != 0) {
+    if (read_file(paths[0], &model_text, &model_length) != 0 ||
+        read_file(paths[1], &golden_text, &golden_length) != 0 ||
+        read_file(policy_path, &policy_text, &policy_length) != 0) {
         free(model_text);
+        free(golden_text);
         return 2;
     }
     if (kj_parse(golden_text, golden_length, &golden) != KOR_OK ||
@@ -920,6 +1319,7 @@ int main(int argc, char **argv)
         report(stderr, "cannot read the golden vectors\n");
         free(model_text);
         free(golden_text);
+        free(policy_text);
         return 2;
     }
     test_sha256(&golden);
@@ -930,14 +1330,25 @@ int main(int argc, char **argv)
     if (kor_model_load(model_text, model_length, &model) == KOR_OK) {
         test_scoring(model, &golden, "golden");
         test_api(model);
+        test_policy_loading(model, policy_text, policy_length, &golden);
+        test_policy_api(model, policy_text, policy_length);
+        if (kor_policy_load(policy_text, policy_length, model, &policy) == KOR_OK) {
+            test_calibration(policy, &golden, "golden");
+        }
+        kor_policy_free(policy);
     }
     kor_model_free(model);
-    test_locale(model_text, model_length, &golden);
-    report(stdout, "%lu checks, %lu failed. Largest differences from Python: probability %g, contribution %g\n",
-           check_count, failure_count, max_probability_difference, max_contribution_difference);
+    test_policy_binding(model_text, model_length, policy_text, policy_length, &golden);
+    test_locale(model_text, model_length, policy_text, policy_length, &golden);
+    report(stdout,
+           "%lu checks, %lu failed. Largest differences from Python: probability %g, contribution %g, "
+           "calibrated probability %g\n",
+           check_count, failure_count, max_probability_difference, max_contribution_difference,
+           max_calibrated_difference);
     kj_free(&golden);
     free(model_text);
     free(golden_text);
+    free(policy_text);
     if (fflush(stdout) != 0) {
         output_failed = 1;
     }

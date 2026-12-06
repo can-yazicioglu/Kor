@@ -1,6 +1,6 @@
 # Kor C scoring library
 
-A portable C11 library and command line tool that reproduce the scores of the default Kor model from its existing model file, `models/demo_model.json` (`els-logistic-v1`). It reimplements `predict_portable()` from `src/models/core.py` and the model checks of `validate_artifact()`, and it is tested against golden vectors written by the Python reference. It never trains, changes or calibrates the model.
+A portable C11 library and command line tool that reproduce the scores of the default Kor model from its existing model file, `models/demo_model.json` (`els-logistic-v1`), and the calibrated scores of its reliability policy, `models/reliability_policy.json` (`els-reliability-policy-v1`). It reimplements `predict_portable()` from `src/models/core.py` with the model checks of `validate_artifact()`, and `apply_calibration()` and `policy_action()` from `src/models/calibrate_reliability.py` with the policy checks of `validate_policy()`. It is tested against golden vectors written by the Python reference. It never trains, fits or changes the model or the policy.
 
 **Tested boundary:** x86-64 Linux (Ubuntu 24.04) with GCC 13 and Clang 18. The big-endian s390x Linux target is checked by building with the Ubuntu 24.04 GCC 13 cross compiler and running the programs under QEMU user-mode emulation on x86-64. It has not been built or run on Windows, macOS or IBM Z hardware, and it has no production or real-world validation. Its scores carry the same synthetic-data limits as the rest of the project, described in [what is actually validated](../README.md#what-is-actually-validated).
 
@@ -30,7 +30,9 @@ GCC and Clang builds use `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wforma
 
 ```bash
 native/build/kor-score models/demo_model.json < features.jsonl > results.jsonl
+native/build/kor-score --policy models/reliability_policy.json models/demo_model.json < features.jsonl > results.jsonl
 native/build/kor-score --verify models/demo_model.json
+native/build/kor-score --verify --policy models/reliability_policy.json models/demo_model.json
 ```
 
 Each input line is one JSON object with the eleven model features. Every input line produces exactly one output line, in order:
@@ -47,10 +49,22 @@ printf '%s\n' '{"attempts_2m": 12, "attempts_1h": 40, "distinct_accounts_2m": 9,
 
 The probability is the model's uncalibrated synthetic probability, not a proven attack probability. Numbers are written the way Python's `repr()` writes them, and each line is exactly what Python's `json.dumps(..., separators=(",", ":"), ensure_ascii=False)` writes for the same values.
 
+With `--policy`, the tool also loads the reliability policy made for the model and adds four members to the end of every scored or abstained line. The same three lines give:
+
+```text
+{"status":"scored","risk_score":54,"probability":0.5388013989946268,"reasons":["Login attempts in 2 minutes: positive model contribution (+6.20)","Distinct accounts in 2 minutes: positive model contribution (+4.62)","Managed device status: positive model contribution (+1.79)"],"model_version":"els-lr-41383a34524c-s42","contributions":{"attempts_2m":6.201108751616336,"attempts_1h":-12.952663878278958,"distinct_accounts_2m":4.6224166255374355,"failed_ratio_24h":0.29992789315442264,"hour_deviation":1.7330233378709883,"typical_weekday":-0.3414678323184123,"geo_velocity_kmh":0.1433890109126643,"network_familiarity":0.5794421550370097,"asn_category":-0.6194762854908704,"device_managed":1.7885616946799527,"device_new":0.42612513669077046},"calibrated_score":13,"calibrated_probability":0.12594405639617204,"policy_action":"review","policy_version":"els-reliability-v1-validation-only"}
+{"status":"abstained","risk_score":null,"calibrated_score":null,"calibrated_probability":null,"policy_action":"review_unscored","policy_version":"els-reliability-v1-validation-only"}
+{"status":"error","error":"input is not strict UTF-8 JSON or repeats an object key"}
+```
+
+`calibrated_score` and `calibrated_probability` are what `apply_calibration()` gives for the model probability, and the calibrated score is the score that the Kor app and runtime show. `policy_action` is what `policy_action()` gives for that score: `monitor`, `mfa` or `review`, or `review_unscored` when there is no calibrated score. The committed policy has no MFA or review threshold, because its predeclared false positive and recall constraints could not be met, so every scored line gets `review`. The calibration was fitted on synthetic validation data only, so the calibrated score is not a validated attack probability either. The runtime's sequence rules can raise the action further, and this library does not implement them. Error lines are unchanged, and `--verify --policy` adds the `policy_version` to its output.
+
+The tool refuses a policy that the Python runtime would refuse: one that breaks the policy contract, one whose digest does not match its content, and one made for another model file. As in `RuntimeService`, the policy must name the model's `model_version` and `training_data_sha256`, and its `base_model_sha256` must be the SHA-256 of the exact bytes of the model file, byte order mark included.
+
 | Exit code | Meaning |
 |---|---|
-| 0 | Every line was scored or abstained, or `--verify` accepted the model. |
-| 1 | The model could not be read or was refused, or reading the input or writing the output failed. |
+| 0 | Every line was scored or abstained, or `--verify` accepted the model and the policy. |
+| 1 | The model or the policy could not be read or was refused, or reading the input or writing the output failed. |
 | 2 | Usage error. |
 | 3 | At least one line was not acceptable JSON. Each such line has an `"error"` result. |
 
@@ -105,6 +119,19 @@ int score_one(const char *model_text, size_t model_length, const char *line)
 }
 ```
 
+To add the calibrated score, load the policy against the loaded model before the model is freed, and calibrate the probability of a result that `kor_score()` returned with `KOR_OK`. An abstained result holds a zero probability, which would calibrate like a real one, so check the status first. A line without a calibration gets the action `review_unscored`, as `kor-score` writes it.
+
+```c
+/* policy_text holds the bytes of models/reliability_policy.json. */
+kor_policy *policy = NULL;
+kor_calibrated calibrated;
+if (status == KOR_OK && kor_policy_load(policy_text, policy_length, model, &policy) == KOR_OK &&
+    kor_calibrate(policy, result.probability, &calibrated) == KOR_OK) {
+    printf("calibrated %d: %s\n", calibrated.risk_score, kor_action_name(calibrated.action));
+}
+kor_policy_free(policy);
+```
+
 | Function | Purpose |
 |---|---|
 | `kor_model_load()` | Parses and checks a model, verifies its digest and returns a model the caller frees with `kor_model_free()`. The input text is not kept. |
@@ -112,26 +139,32 @@ int score_one(const char *model_text, size_t model_length, const char *line)
 | `kor_features_parse()` | Reads one JSON feature object. Missing or unusable values are marked missing, which makes `kor_score()` abstain. |
 | `kor_features_init()` | Marks every feature missing, for callers that fill `kor_features` themselves. |
 | `kor_score()` | Returns `KOR_OK` with the risk score, probability, per-feature contributions and up to three reasons, or `KOR_ABSTAIN`. |
-| `kor_feature_name()`, `kor_status_string()` | Names for features and status codes. |
+| `kor_policy_load()` | Parses and checks a reliability policy, verifies its digest and its binding to a loaded model, and returns a policy the caller frees with `kor_policy_free()`. The input text is not kept, and the policy does not refer to the model afterwards. |
+| `kor_policy_version()` | The policy's `policy_version`, owned by the policy. |
+| `kor_calibrate()` | Returns `KOR_OK` with the calibrated score and probability and the policy's action for a model probability, or `KOR_ABSTAIN` when the probability is outside 0 to 1 or the calibration has no finite result. |
+| `kor_policy_action()` | The policy's action for a calibrated score from 0 to 100, and `KOR_ACTION_REVIEW_UNSCORED` for any other score. |
+| `kor_feature_name()`, `kor_action_name()`, `kor_status_string()` | Names for features, actions and status codes. |
 
-Functions that return a `kor_status` return `KOR_ERR_ARGUMENT` for a NULL pointer argument, and `kor_model_free(NULL)` does nothing. The model is the only allocation that outlives a call.
+Functions that return a `kor_status` return `KOR_ERR_ARGUMENT` for a NULL pointer argument, and `kor_model_free(NULL)` and `kor_policy_free(NULL)` do nothing. The model and the policy are the only allocations that outlive a call. The zero value of `kor_action` is `KOR_ACTION_REVIEW_UNSCORED`, so a zeroed result never reads as `monitor`.
 
 ## How parity with Python is checked
 
-`native/tests/golden_vectors.json` is written by [`tools/make_golden.py`](tools/make_golden.py) from the Python reference: 248 feature cases (parity cases, synthetic CSV rows, boundaries and refusals), 38 edited models with the result Python gives for each, 9 canonical JSON cases, 2,524 `repr()` cases including every power of two, and 19 SHA-256 lengths. `python3 native/tools/make_golden.py --check` fails when the file is out of date.
+`native/tests/golden_vectors.json` is written by [`tools/make_golden.py`](tools/make_golden.py) from the Python reference: 248 feature cases (parity cases, synthetic CSV rows, boundaries and refusals), 38 edited models with the result Python gives for each, 591 calibration cases (edge values, the middle of every calibrated score, the neighbouring probabilities on both sides of every step of the calibrated score, the probability of every scored feature case and random values), 82 edited policies with the result the Python runtime gives for each, 7 binding cases (the unchanged model and 6 edited models that load but that the policy must refuse), 9 canonical JSON cases, 2,524 `repr()` cases including every power of two, and 19 SHA-256 lengths. For each accepted policy edit the file also holds the action for every score from 0 to 100 and five calibrations. `python3 native/tools/make_golden.py --check` fails when the file is out of date.
 
-The stated tolerance is 1e-12 for the probability and, for each contribution, 1e-12 times the larger of 1 and the contribution's size. The risk score, the reasons, abstention and the model version must match exactly. On x86-64 and under s390x emulation every result was bit-identical, so the largest measured difference is 0. On x86-64, Python's `math.exp()` and the C `exp()` come from the same C library. The emulated s390x programs use the s390x build of the same upstream glibc version, 2.39. Another C library may differ in the last bit, which the tolerance allows for.
+The stated tolerance is 1e-12 for the probability and the calibrated probability and, for each contribution, 1e-12 times the larger of 1 and the contribution's size. The risk score, the reasons, abstention, the model version, the calibrated score, the action and every accept or refuse decision must match exactly, with one allowance for the calibration cases that sit right at a step of the calibrated score: where the calibrated probability is not bit-identical to Python's, the unit tests accept a score one step away if it is the score that this probability rounds to. On x86-64 and under s390x emulation every result was bit-identical, so the largest measured difference is 0. On x86-64, Python's `math.exp()` and `math.log()` and the C `exp()` and `log()` come from the same C library. The emulated s390x programs use the s390x build of the same upstream glibc version, 2.39. Another C library may differ in the last bit, which the tolerance allows for, so the ctest tests apply the tolerance. CI holds its own builds to the measured result instead: `kor_tests --exact` and `crosscheck.py --exact` also require every probability, contribution and calibrated probability to be bit-identical to Python's, and the `native` and `native-s390x` jobs run both for the GCC, Clang and s390x builds.
 
-[`tools/crosscheck.py`](tools/crosscheck.py) runs all 20,000 rows of both synthetic CSV files through `kor-score` and compares every line with `predict_portable()`. It also checks the exit codes, line handling including the 64 KiB limit, and 199,927 random doubles from a fixed seed against `repr()`.
+[`tools/crosscheck.py`](tools/crosscheck.py) runs all 20,000 rows of both synthetic CSV files through `kor-score` and compares every line with `predict_portable()`. It runs them again with `--policy`, once with the committed policy and once with a re-signed copy that has example thresholds (MFA from 5 and review from 20, chosen only so that every action occurs), and checks that each line is the line written without `--policy` plus the calibration and action that Python gives. It also checks 22 exit code cases, line handling including the 64 KiB limit, and 199,927 random doubles from a fixed seed against `repr()`.
 
 The model loader applies the checks of `validate_artifact()` and also requires the declared score semantics, score rounding, explanation semantics and integrity purpose that `app/model-adapter.js` requires. It also refuses a `model_version` that contains a NUL character, which a C string cannot return, although Python accepts one. The digest is SHA-256 over Python's canonical JSON of the model without `artifact_integrity`. As the model file itself states, it detects accidental corruption and is not an authenticity signature.
 
+The policy loader applies every check of `validate_policy()` with Python's own comparisons. A threshold must be null or an integer from 0 to 100, as `type(threshold) is int` requires, so `20.0` and `true` are refused. The `score_threshold` of the matching selection entry is compared with `==`, so `20.0` matches 20 and `true` matches 1, as in Python. The loader then binds the policy to the model file as described under [command line](#command-line). Like the model loader, it refuses a `policy_version` that contains a NUL character, which Python accepts. The policy digest has the same canonical form and the same purpose as the model digest.
+
 ## Limits and behaviour
 
-- Models are at most 512 KiB, as in the Python runtime. JSON must have no comments, trailing commas, `NaN`, `Infinity` or repeated keys, which the Python runtime refuses too. A leading UTF-8 byte order mark is ignored, as Python's `json.loads()` ignores it on bytes.
-- The reader is stricter than Python's `json.loads()` in these ways, for models and feature lines alike: the text must be UTF-8, not UTF-16 or UTF-32, it may not contain lone surrogates, escaped or as raw bytes, and it may hold at most 32 levels of nesting, 32,768 values and 128 characters per number. Python reads such input, so a feature line that Python would score or abstain on gets an error result here. The committed model and all synthetic CSV rows are far inside these limits.
+- Models and policies are each at most 512 KiB, as in the Python runtime. JSON must have no comments, trailing commas, `NaN`, `Infinity` or repeated keys, which the Python runtime refuses too. A leading UTF-8 byte order mark is ignored, as Python's `json.loads()` ignores it on bytes.
+- The reader is stricter than Python's `json.loads()` in these ways, for models, policies and feature lines alike: the text must be UTF-8, not UTF-16 or UTF-32, it may not contain lone surrogates, escaped or as raw bytes, and it may hold at most 32,768 values and 128 characters per number. Python reads such input, so a feature line that Python would score or abstain on gets an error result here. The reader also allows at most 32 levels of nesting, the same limit as the runtime's `strict_json()`, which reads models, policies and API requests. The committed model and policy and all synthetic CSV rows are far inside these limits.
 - Results do not depend on the C locale. Numbers are read and written without the locale's decimal point, and the tests repeat under a comma decimal point (`de_DE.UTF-8`) and a two-byte one (`ps_AF.UTF-8`) when those locales are installed.
-- A loaded model is never modified, and no function keeps state between calls, so several threads may parse and score with one model at once. `tests/test_threads.c` does that with four threads and runs under ThreadSanitizer in CI. As with any C code that reads or formats numbers, do not call `setlocale()` while another thread is inside the library.
+- A loaded model or policy is never modified, and no function keeps state between calls, so several threads may parse, score and calibrate with one model and one policy at once. `tests/test_threads.c` does that with four threads and runs under ThreadSanitizer in CI. As with any C code that reads or formats numbers, do not call `setlocale()` while another thread is inside the library.
 
 ## All checks
 
@@ -139,7 +172,8 @@ Besides the GCC and Clang builds above, the `native` CI job runs these checks. C
 
 ```bash
 python3 native/tools/make_golden.py --check
-python3 native/tools/crosscheck.py native/build
+native/build/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
+python3 native/tools/crosscheck.py native/build --exact
 
 cmake -S native -B native/build-asan -DCMAKE_BUILD_TYPE=Debug -DKOR_WERROR=ON -DKOR_SANITIZE=ON
 cmake --build native/build-asan
@@ -150,24 +184,26 @@ CC=clang cmake -S native -B native/build-tsan -DCMAKE_BUILD_TYPE=Debug -DKOR_WER
 cmake --build native/build-tsan
 (cd native/build-tsan && ctest --output-on-failure --no-tests=error -R threads)
 
-valgrind --error-exitcode=1 --leak-check=full native/build/kor_tests models/demo_model.json native/tests/golden_vectors.json
+valgrind --error-exitcode=1 --leak-check=full native/build/kor_tests models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
 cppcheck --enable=warning,style,performance,portability --error-exitcode=1 --std=c11 --inline-suppr -q -I native/include -I native/src native/src native/tests native/fuzz
 run-clang-tidy -p native/build -quiet
 ```
 
-The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
+The job runs the same two `--exact` commands for its Clang build. The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
 
-The fuzz harnesses cover the three parsers of untrusted input: the JSON reader with its canonical writer, the model loader and the feature parser. `fuzz_model` re-signs each mutated model so that mutations reach the contract checks and the scorer instead of stopping at the digest. Each run below lasts 60 seconds:
+The fuzz harnesses cover the four parsers of untrusted input: the JSON reader with its canonical writer, the model loader, the policy loader and the feature parser. `fuzz_model` and `fuzz_policy` re-sign each mutated file so that mutations reach the contract checks instead of stopping at the digest. `fuzz_policy` loads each policy against the committed model, so a mutated policy that keeps its binding is calibrated too. Each run below lasts 60 seconds:
 
 ```bash
 CC=clang cmake -S native -B native/build-fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKOR_FUZZ=ON
 cmake --build native/build-fuzz
 run-clang-tidy -p native/build-fuzz -quiet native/fuzz/
-mkdir -p native/build-fuzz/corpus/json native/build-fuzz/corpus/model native/build-fuzz/corpus/features
+mkdir -p native/build-fuzz/corpus/json native/build-fuzz/corpus/model native/build-fuzz/corpus/features native/build-fuzz/corpus/policy
 cp models/demo_model.json native/build-fuzz/corpus/model/
+cp models/reliability_policy.json native/build-fuzz/corpus/policy/
 native/build-fuzz/fuzz_json -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/json native/fuzz/corpus/json
 native/build-fuzz/fuzz_model -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/model
 native/build-fuzz/fuzz_features -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/features native/fuzz/corpus/features
+native/build-fuzz/fuzz_policy -max_total_time=60 -artifact_prefix=native/build-fuzz/ native/build-fuzz/corpus/policy
 ```
 
 New corpus entries and any crash files stay in the git-ignored `native/build-fuzz/`.
@@ -184,12 +220,15 @@ mkdir -p native/build-s390x/locales
 localedef --big-endian -i de_DE -f UTF-8 native/build-s390x/locales/de_DE.UTF-8
 localedef --big-endian -i ps_AF -f UTF-8 native/build-s390x/locales/ps_AF.UTF-8
 (cd native/build-s390x && LOCPATH="$PWD/locales" ctest --output-on-failure)
-python3 native/tools/crosscheck.py native/build-s390x --emulator "qemu-s390x -L /usr/s390x-linux-gnu"
+LOCPATH="$PWD/native/build-s390x/locales" qemu-s390x -L /usr/s390x-linux-gnu native/build-s390x/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
+python3 native/tools/crosscheck.py native/build-s390x --exact --emulator "qemu-s390x -L /usr/s390x-linux-gnu"
 ```
 
-CMake finds the relative toolchain path in `native/`. The [toolchain file](cmake/s390x-linux-gnu.cmake) makes ctest start each test program through `qemu-s390x`, and `--emulator` does the same for the cross-check. The s390x C library cannot use the host's little-endian locale files, so the commands build big-endian copies of the two test locales and set `LOCPATH` for the ctest run only, since the host's own programs cannot read those copies. Without them the locale test reports that it was skipped.
+CMake finds the relative toolchain path in `native/`. The [toolchain file](cmake/s390x-linux-gnu.cmake) makes ctest start each test program through `qemu-s390x`, and `--emulator` does the same for the cross-check. The s390x C library cannot use the host's little-endian locale files, so the commands build big-endian copies of the two test locales and set `LOCPATH` only for the ctest run and the direct `kor_tests` run, since the host's own programs cannot read those copies. Without them the locale test reports that it was skipped.
 
 In a local run on Ubuntu 24.04 on 3 December 2026, with GCC 13.3 and QEMU 8.2, the build had no warnings, all 4 ctest tests passed, the unit tests ran 26,448 checks including both locales, and all 16,310 scored rows of the cross-check were bit-identical to Python. The 9 exit code cases and the 199,927 `repr()` comparisons matched too. To confirm that the job catches bugs the x86-64 checks miss, the SHA-256 code was changed to read each message word with `memcpy` and a byte swap, which is correct only on a little-endian machine. That change still passed the x86-64 GCC and Clang tests and the x86-64 cross-check, and it failed all 4 s390x tests and the s390x cross-check.
+
+A second local run on 6 December 2026, with the same versions and the reliability policy added, passed all 6 ctest tests, and `kor_tests --exact` passed all 57,096 of its checks including both locales. All 16,310 scored rows were bit-identical to Python again, for the model score and for the calibrated score under both the committed policy and the cross-check's example policy, and the 22 exit code cases matched. The exact check also guards `-ffp-contract=off`: built with `-ffp-contract=fast` instead, GCC fuses the calibration's multiply and add into one s390x instruction, and `kor_tests --exact` then fails 265 of its 57,096 checks while the tolerant run still passes all 48,740.
 
 The emulated run covers the byte order, the `char` sign, the s390x C library and the compiler's s390x code. It runs on the host's x86-64 Linux kernel, not on IBM Z hardware, and says nothing about speed, Secure Execution or production use on IBM Z.
 
@@ -198,7 +237,7 @@ The emulated run covers the byte order, the `char` sign, the s390x C library and
 ```text
 include/kor/score.h   Public API
 cmake/                Toolchain file for the s390x cross build
-src/                  JSON reader and canonical writer, SHA-256, model loading and scoring, kor-score
+src/                  JSON reader and canonical writer, SHA-256, model loading and scoring, policy loading and calibration, kor-score
 tests/                Unit and parity tests, thread test, golden vectors
 tools/                Golden vector generator and the Python cross-check
 fuzz/                 libFuzzer harnesses and their small seed corpora

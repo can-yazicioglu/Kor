@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "artifact.h"
 #include "json.h"
 #include "sha256.h"
 
@@ -24,6 +25,9 @@
 
 struct kor_model {
     char *version;
+    char file_digest[KOR_SHA256_HEX_LENGTH];     /* SHA-256 of the bytes it was loaded from */
+    char training_digest[KOR_SHA256_HEX_LENGTH]; /* training_data_sha256, when has_training_digest */
+    int has_training_digest;
     double intercept;
     double mean[NUMERIC_COUNT];
     double scale[NUMERIC_COUNT];
@@ -92,7 +96,8 @@ const char *kor_status_string(kor_status status)
     case KOR_OK:
         return "ok";
     case KOR_ABSTAIN:
-        return "features are incomplete or outside the contract, so no score was produced";
+        return "no score was produced: features are incomplete or outside the contract, or calibration has no finite "
+               "result";
     case KOR_ERR_ARGUMENT:
         return "a required argument was missing";
     case KOR_ERR_MEMORY:
@@ -105,54 +110,15 @@ const char *kor_status_string(kor_status status)
         return "model does not match the els-logistic-v1 contract";
     case KOR_ERR_INTEGRITY:
         return "model content does not match its artifact_integrity digest";
+    case KOR_ERR_POLICY_CONTRACT:
+        return "policy does not match the els-reliability-policy-v1 contract";
+    case KOR_ERR_POLICY_INTEGRITY:
+        return "policy content does not match its artifact_integrity digest";
+    case KOR_ERR_POLICY_MODEL:
+        return "policy belongs to a different model file";
     default:
         return "unknown status";
     }
-}
-
-/* Python's str.strip() whitespace, decoded from UTF-8. Returns the sequence length, or 0. */
-static size_t python_space_length(const unsigned char *at, size_t available)
-{
-    if (available >= 1 && ((at[0] >= 0x09 && at[0] <= 0x0D) || (at[0] >= 0x1C && at[0] <= 0x20))) {
-        return 1;
-    }
-    if (available >= 2 && at[0] == 0xC2 && (at[1] == 0x85 || at[1] == 0xA0)) {
-        return 2;
-    }
-    if (available >= 3) {
-        unsigned code = (unsigned)(at[0] & 0x0F) << 12 | (unsigned)(at[1] & 0x3F) << 6 | (unsigned)(at[2] & 0x3F);
-        if ((at[0] & 0xF0) == 0xE0 &&
-            (code == 0x1680 || (code >= 0x2000 && code <= 0x200A) || code == 0x2028 || code == 0x2029 ||
-             code == 0x202F || code == 0x205F || code == 0x3000)) {
-            return 3;
-        }
-    }
-    return 0;
-}
-
-/* True when the UTF-8 text has a character other than Python whitespace. */
-static int has_visible_text(const char *text, size_t length)
-{
-    const unsigned char *at = (const unsigned char *)text;
-    size_t i = 0;
-    while (i < length) {
-        size_t space = python_space_length(at + i, length - i);
-        if (space == 0) {
-            return 1;
-        }
-        i += space;
-    }
-    return 0;
-}
-
-static int is_finite_number(const kj_value *value)
-{
-    return value != NULL && value->type == KJ_NUMBER && isfinite(value->number);
-}
-
-static int is_number_equal(const kj_value *value, double expected)
-{
-    return value != NULL && value->type == KJ_NUMBER && value->number == expected;
 }
 
 /* An array of exactly `count` strings equal to `names`. */
@@ -170,21 +136,6 @@ static int is_name_list(const kj_document *document, const kj_value *array, cons
         i++;
     }
     return i == count;
-}
-
-static int is_lower_hex_digest(const kj_value *value)
-{
-    size_t i;
-    if (value == NULL || value->type != KJ_STRING || value->length != KOR_SHA256_HEX_LENGTH) {
-        return 0;
-    }
-    for (i = 0; i < value->length; i++) {
-        char c = value->text[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-            return 0;
-        }
-    }
-    return 1;
 }
 
 static kor_status read_preprocessing(const kj_document *document, const kj_value *root, kor_model *model)
@@ -209,7 +160,8 @@ static kor_status read_preprocessing(const kj_document *document, const kj_value
         mean = kj_member(document, field, "mean");
         scale = kj_member(document, field, "scale");
         if (i >= NUMERIC_COUNT || !kj_is_string(kj_member(document, field, "name"), feature_names[numeric_features[i]]) ||
-            !is_finite_number(median) || !is_finite_number(mean) || !is_finite_number(scale) || !(scale->number > 0.0)) {
+            !kor_is_finite_number(median) || !kor_is_finite_number(mean) || !kor_is_finite_number(scale) ||
+            !(scale->number > 0.0)) {
             return KOR_ERR_CONTRACT;
         }
         model->mean[i] = mean->number;
@@ -245,6 +197,7 @@ static kor_status read_model(const kj_document *document, kor_model *model)
     const kj_value *coefficients;
     const kj_value *intercept;
     const kj_value *integrity;
+    const kj_value *training;
     const kj_value *item;
     size_t member;
     size_t i = 0;
@@ -259,17 +212,17 @@ static kor_status read_model(const kj_document *document, kor_model *model)
     integrity = kj_member(document, root, "artifact_integrity");
     if (!kj_is_string(kj_member(document, root, "schema_version"), "els-logistic-v1") ||
         !is_name_list(document, kj_member(document, root, "feature_columns"), feature_names, KOR_FEATURE_COUNT) ||
-        version == NULL || version->type != KJ_STRING || !has_visible_text(version->text, version->length) ||
+        version == NULL || version->type != KJ_STRING || !kor_has_visible_text(version->text, version->length) ||
         memchr(version->text, '\0', version->length) != NULL ||
         kj_member(document, root, "synthetic_only") == NULL ||
         kj_member(document, root, "synthetic_only")->type != KJ_TRUE || thresholds == NULL ||
         thresholds->type != KJ_OBJECT || thresholds->length != 2 ||
-        !is_number_equal(kj_member(document, thresholds, "mfa_score"), 30.0) ||
-        !is_number_equal(kj_member(document, thresholds, "review_score"), 70.0) ||
+        !kor_is_number_equal(kj_member(document, thresholds, "mfa_score"), 30.0) ||
+        !kor_is_number_equal(kj_member(document, thresholds, "review_score"), 70.0) ||
         !is_name_list(document, kj_member(document, root, "transformed_feature_order"), transformed_names,
                       TRANSFORMED_COUNT) ||
         coefficients == NULL || coefficients->type != KJ_ARRAY || coefficients->length != TRANSFORMED_COUNT ||
-        !is_finite_number(intercept) ||
+        !kor_is_finite_number(intercept) ||
         !kj_is_string(kj_member(document, root, "missing_policy"), "abstain") ||
         !kj_is_string(kj_member(document, root, "unknown_category_policy"), "abstain") ||
         !kj_is_string(kj_member(document, root, "score_semantics"), "uncalibrated_synthetic_probability") ||
@@ -281,12 +234,12 @@ static kor_status read_model(const kj_document *document, kor_model *model)
         !kj_is_string(kj_member(document, integrity, "canonicalization"),
                       "python_json_sort_keys_utf8_excluding_artifact_integrity") ||
         !kj_is_string(kj_member(document, integrity, "purpose"), "accidental_corruption_not_authenticity") ||
-        !is_lower_hex_digest(kj_member(document, integrity, "digest"))) {
+        !kor_is_lower_hex_digest(kj_member(document, integrity, "digest"))) {
         return KOR_ERR_CONTRACT;
     }
     for (member = coefficients->first; member != KJ_NONE; member = item->next) {
         item = kj_child(document, member);
-        if (i >= TRANSFORMED_COUNT || !is_finite_number(item)) {
+        if (i >= TRANSFORMED_COUNT || !kor_is_finite_number(item)) {
             return KOR_ERR_CONTRACT;
         }
         model->coefficients[i++] = item->number;
@@ -296,6 +249,12 @@ static kor_status read_model(const kj_document *document, kor_model *model)
         return status;
     }
     model->intercept = intercept->number;
+    /* validate_policy() compares this with the policy's own value, so keep it when it could match. */
+    training = kj_member(document, root, "training_data_sha256");
+    if (training != NULL && training->type == KJ_STRING && training->length == KOR_SHA256_HEX_LENGTH) {
+        memcpy(model->training_digest, training->text, KOR_SHA256_HEX_LENGTH);
+        model->has_training_digest = 1;
+    }
     model->version = malloc(version->length + 1);
     if (model->version == NULL) {
         return KOR_ERR_MEMORY;
@@ -304,46 +263,10 @@ static kor_status read_model(const kj_document *document, kor_model *model)
     return KOR_OK;
 }
 
-/* json.loads() on bytes, which the Python runtime uses, ignores a leading UTF-8 byte order mark. */
-static void skip_byte_order_mark(const char **json, size_t *length)
-{
-    if (*length >= 3 && memcmp(*json, "\xEF\xBB\xBF", 3) == 0) {
-        *json += 3;
-        *length -= 3;
-    }
-}
-
-static int hash_sink(void *context, const char *bytes, size_t length)
-{
-    kor_sha256_update(context, bytes, length);
-    return 0;
-}
-
-static kor_status verify_digest(const kj_document *document)
-{
-    static const char hex[] = "0123456789abcdef";
-    const kj_value *root = kj_root(document);
-    const kj_value *expected = kj_member(document, kj_member(document, root, "artifact_integrity"), "digest");
-    unsigned char digest[KOR_SHA256_SIZE];
-    char text[2 * KOR_SHA256_SIZE];
-    kor_sha256 context;
-    kor_status status;
-    size_t i;
-    kor_sha256_init(&context);
-    status = kj_write_canonical(document, root, "artifact_integrity", hash_sink, &context);
-    if (status != KOR_OK) {
-        return status;
-    }
-    kor_sha256_final(&context, digest);
-    for (i = 0; i < KOR_SHA256_SIZE; i++) {
-        text[2 * i] = hex[digest[i] >> 4];
-        text[2 * i + 1] = hex[digest[i] & 0x0F];
-    }
-    return memcmp(text, expected->text, sizeof text) == 0 ? KOR_OK : KOR_ERR_INTEGRITY;
-}
-
 kor_status kor_model_load(const char *json, size_t length, kor_model **model)
 {
+    const char *file = json;
+    size_t file_length = length;
     kj_document document;
     kor_model *loaded;
     kor_status status;
@@ -357,7 +280,7 @@ kor_status kor_model_load(const char *json, size_t length, kor_model **model)
     if (length > KOR_MAX_MODEL_BYTES) {
         return KOR_ERR_TOO_LARGE;
     }
-    skip_byte_order_mark(&json, &length);
+    kor_skip_byte_order_mark(&json, &length);
     status = kj_parse(json, length, &document);
     if (status != KOR_OK) {
         return status;
@@ -369,13 +292,15 @@ kor_status kor_model_load(const char *json, size_t length, kor_model **model)
     }
     status = read_model(&document, loaded);
     if (status == KOR_OK) {
-        status = verify_digest(&document);
+        status = kor_check_artifact_digest(&document);
     }
     kj_free(&document);
     if (status != KOR_OK) {
         kor_model_free(loaded);
         return status;
     }
+    /* The runtime binds a reliability policy to these exact bytes, byte order mark included. */
+    kor_sha256_hex(file, file_length, loaded->file_digest);
     *model = loaded;
     return KOR_OK;
 }
@@ -391,6 +316,16 @@ void kor_model_free(kor_model *model)
 const char *kor_model_version(const kor_model *model)
 {
     return model == NULL ? NULL : model->version;
+}
+
+const char *kor_model_file_digest(const kor_model *model)
+{
+    return model->file_digest;
+}
+
+const char *kor_model_training_digest(const kor_model *model)
+{
+    return model->has_training_digest ? model->training_digest : NULL;
 }
 
 void kor_features_init(kor_features *features)
@@ -462,7 +397,7 @@ kor_status kor_features_parse(const char *json, size_t length, kor_features *fea
     if (json == NULL) {
         return KOR_ERR_ARGUMENT;
     }
-    skip_byte_order_mark(&json, &length);
+    kor_skip_byte_order_mark(&json, &length);
     status = kj_parse(json, length, &document);
     if (status != KOR_OK) {
         return status;

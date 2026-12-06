@@ -3,13 +3,17 @@
  *
  * The library loads models/demo_model.json, applies the contract checks of
  * src/models/core.py and the SHA-256 integrity check, and reproduces the
- * score, contributions and reasons of predict_portable(). native/README.md
+ * score, contributions and reasons of predict_portable(). It can also load
+ * the reliability policy, models/reliability_policy.json, with the checks of
+ * src/models/calibrate_reliability.py, and reproduce the calibrated score of
+ * apply_calibration() and the action of policy_action(). native/README.md
  * lists the few inputs it refuses although Python accepts them. It performs
  * no I/O, keeps no global state and never invents missing context.
  * Incomplete or out-of-contract features abstain instead of scoring.
  *
- * The score is an uncalibrated probability from a model trained on synthetic
- * data. It is not a validated attack probability.
+ * The model score is an uncalibrated probability from a model trained on
+ * synthetic data, and the calibrated score was fitted on synthetic
+ * validation data only. Neither is a validated attack probability.
  */
 #ifndef KOR_SCORE_H
 #define KOR_SCORE_H
@@ -22,6 +26,8 @@ extern "C" {
 
 /* Largest model file accepted, matching the Python runtime loader. */
 #define KOR_MAX_MODEL_BYTES ((size_t)512 * 1024)
+/* Largest reliability policy file accepted, matching the Python runtime loader. */
+#define KOR_MAX_POLICY_BYTES ((size_t)512 * 1024)
 /* Number of model features, in the order of enum kor_feature. */
 #define KOR_FEATURE_COUNT 11
 /* At most three reasons are returned, as in the Python reference. */
@@ -33,13 +39,16 @@ extern "C" {
 
 typedef enum kor_status {
     KOR_OK = 0,
-    KOR_ABSTAIN,        /* features are incomplete or outside the contract: no score */
-    KOR_ERR_ARGUMENT,   /* a required pointer argument was NULL */
-    KOR_ERR_MEMORY,     /* memory allocation failed */
-    KOR_ERR_TOO_LARGE,  /* the input exceeds a documented size, nesting or count limit */
-    KOR_ERR_JSON,       /* the input is not strict UTF-8 JSON or repeats an object key */
-    KOR_ERR_CONTRACT,   /* valid JSON that is not a supported els-logistic-v1 model */
-    KOR_ERR_INTEGRITY   /* the artifact_integrity digest does not match the content */
+    KOR_ABSTAIN,               /* no score: incomplete or out-of-contract features, or no finite calibration */
+    KOR_ERR_ARGUMENT,          /* a required pointer argument was NULL */
+    KOR_ERR_MEMORY,            /* memory allocation failed */
+    KOR_ERR_TOO_LARGE,         /* the input exceeds a documented size, nesting or count limit */
+    KOR_ERR_JSON,              /* the input is not strict UTF-8 JSON or repeats an object key */
+    KOR_ERR_CONTRACT,          /* valid JSON that is not a supported els-logistic-v1 model */
+    KOR_ERR_INTEGRITY,         /* the artifact_integrity digest does not match the content */
+    KOR_ERR_POLICY_CONTRACT,   /* valid JSON that is not a supported els-reliability-policy-v1 policy */
+    KOR_ERR_POLICY_INTEGRITY,  /* the policy's artifact_integrity digest does not match its content */
+    KOR_ERR_POLICY_MODEL       /* the policy was made for another model file */
 } kor_status;
 
 typedef enum kor_feature {
@@ -95,7 +104,27 @@ typedef struct kor_result {
     char reasons[KOR_MAX_REASONS][KOR_REASON_SIZE]; /* NUL-terminated, strongest first */
 } kor_result;
 
+/*
+ * The action of the reliability policy for a calibrated score, as
+ * policy_action() in src/models/calibrate_reliability.py names it. The
+ * runtime's sequence rules can raise this action but never lower it. Zero is
+ * KOR_ACTION_REVIEW_UNSCORED, so a zeroed result never reads as monitor.
+ */
+typedef enum kor_action {
+    KOR_ACTION_REVIEW_UNSCORED = 0, /* no calibrated score: review, never a silent low-risk default */
+    KOR_ACTION_MONITOR,
+    KOR_ACTION_MFA,
+    KOR_ACTION_REVIEW
+} kor_action;
+
+typedef struct kor_calibrated {
+    double probability; /* calibrated on synthetic validation data only */
+    int risk_score;     /* floor(100 * probability + 0.5), 0 to 100 */
+    kor_action action;  /* the policy's action for risk_score */
+} kor_calibrated;
+
 typedef struct kor_model kor_model;
+typedef struct kor_policy kor_policy;
 
 /*
  * Parses and validates a model file held in memory. The buffer does not need
@@ -128,6 +157,46 @@ kor_status kor_features_parse(const char *json, size_t length, kor_features *fea
  * The model is never modified, so one model can serve several threads.
  */
 kor_status kor_score(const kor_model *model, const kor_features *features, kor_result *result);
+
+/*
+ * Parses and validates a reliability policy file held in memory
+ * (els-reliability-policy-v1) with the checks of validate_policy() and the
+ * runtime's binding to the model: the policy must name the model_version and
+ * training_data_sha256 of `model` and the SHA-256 of the exact bytes that
+ * kor_model_load() read it from. The buffer does not need a terminating NUL.
+ * On success *policy owns a new policy that the caller releases with
+ * kor_policy_free(). It keeps no reference to the model, which may be freed
+ * first. On failure *policy is NULL.
+ */
+kor_status kor_policy_load(const char *json, size_t length, const kor_model *model, kor_policy **policy);
+
+/* Releases a policy. Passing NULL is allowed. */
+void kor_policy_free(kor_policy *policy);
+
+/* The policy_version string of a loaded policy, owned by the policy. */
+const char *kor_policy_version(const kor_policy *policy);
+
+/*
+ * Calibrates an uncalibrated probability from kor_score() as
+ * apply_calibration() does, and sets the policy's action for the calibrated
+ * score. Pass only the probability of a result that kor_score() returned
+ * with KOR_OK: an abstained result holds a zero probability, which would
+ * calibrate like a real one. Returns KOR_ABSTAIN, with a zero score and
+ * probability and the action KOR_ACTION_REVIEW_UNSCORED, when the
+ * probability is not between 0 and 1 or the calibrated log-odds are not
+ * finite. The policy is never modified, so one policy can serve several
+ * threads.
+ */
+kor_status kor_calibrate(const kor_policy *policy, double probability, kor_calibrated *calibrated);
+
+/*
+ * The policy's action for a calibrated risk score from 0 to 100. Any other
+ * score, or a NULL policy, gives KOR_ACTION_REVIEW_UNSCORED.
+ */
+kor_action kor_policy_action(const kor_policy *policy, int risk_score);
+
+/* "review_unscored", "monitor", "mfa" or "review", or NULL for another value. */
+const char *kor_action_name(kor_action action);
 
 /* The CSV and JSON name of a feature, such as "attempts_2m", or NULL. */
 const char *kor_feature_name(kor_feature feature);

@@ -6,18 +6,29 @@ and through predict_portable() in src/models/core.py. The results must agree:
 the same status, risk score, reasons and model version, a probability within
 1e-12, each contribution within 1e-12 times the larger of 1 and its size, and
 each output line must be exactly the JSON that Python's json module writes for
-the same values. The script also checks the documented exit codes and line
-handling, and compares kj_repr_double() with repr() on random doubles from
-kor_tests --repr-dump.
+the same values. The rows then go through kor-score --policy, with the
+committed reliability policy and with a re-signed copy that has example
+thresholds, and each line must add the calibrated score of apply_calibration()
+(probability within 1e-12) and the action of policy_action() in
+src/models/calibrate_reliability.py to exactly the line written without
+--policy. The script also checks the documented exit codes and line handling,
+and compares kj_repr_double() with repr() on random doubles from kor_tests
+--repr-dump.
 
     python native/tools/crosscheck.py BUILD_DIR
+    python native/tools/crosscheck.py BUILD_DIR --exact
     python native/tools/crosscheck.py BUILD_DIR --emulator "qemu-s390x -L /usr/s390x-linux-gnu"
 
---emulator runs both programs through that command, for a cross build.
+--exact also requires every probability, contribution and calibrated
+probability to be bit-identical to Python's, which holds where the C program
+and Python use the same exp() and log(). --emulator runs both programs
+through that command, for a cross build.
 """
 from __future__ import annotations
 
 import argparse
+import collections
+import copy
 import csv
 import json
 import math
@@ -30,13 +41,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from make_golden import CSV_PATHS, MODEL_PATH, TOLERANCE, csv_features  # noqa: E402
+from make_golden import CSV_PATHS, MODEL_PATH, POLICY_PATH, TOLERANCE, csv_features  # noqa: E402
+from src.models.calibrate_reliability import apply_calibration, policy_action, seal_policy  # noqa: E402
 from src.models.core import FEATURES, predict_portable, validate_artifact  # noqa: E402
 from src.runtime.service import strict_json  # noqa: E402
 
 REPR_COUNT = 200000
 REPR_SEED = 20261128
 LINE_LIMIT = 64 * 1024
+# Thresholds for a re-signed copy of the policy, only to exercise every action on the synthetic rows. The
+# committed policy has none, because its predeclared constraints were infeasible.
+EXAMPLE_THRESHOLDS = {"mfa": 5, "review": 20}
+POLICY_KEYS = ["calibrated_score", "calibrated_probability", "policy_action", "policy_version"]
 
 
 class Failures:
@@ -53,16 +69,34 @@ def run(command, stdin=b""):
     return subprocess.run(command, input=stdin, capture_output=True, check=False, timeout=600)
 
 
-def compare_rows(cli, model, failures):
-    """Scores every CSV row in one kor-score run and compares each line with Python."""
+def output_lines(data):
+    """The lines of a program's output. str.splitlines() would also split at U+2028, which a JSON string may hold."""
+    lines = data.decode().split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def same_bits(first, second):
+    """True when two numbers are the same double, which also tells 0.0 from -0.0."""
+    return struct.pack("<d", first) == struct.pack("<d", second)
+
+
+def csv_rows():
     rows = []
     for path in CSV_PATHS:
         with path.open(newline="", encoding="utf-8") as stream:
             rows.extend(csv_features(row) for row in csv.DictReader(stream))
+    return rows
+
+
+def compare_rows(cli, model, failures, exact):
+    """Scores every CSV row in one kor-score run, compares each line with Python and returns the lines."""
+    rows = csv_rows()
     payload = "".join(json.dumps(row) + "\n" for row in rows).encode()
     result = run([*cli, str(MODEL_PATH)], payload)
     failures.check(result.returncode == 0, f"CSV run exited {result.returncode}: {result.stderr!r}")
-    lines = result.stdout.decode().splitlines()
+    lines = output_lines(result.stdout)
     failures.check(len(lines) == len(rows), f"{len(rows)} rows gave {len(lines)} lines")
     scored = abstained = identical = 0
     worst_probability = worst_contribution = 0.0
@@ -85,18 +119,75 @@ def compare_rows(cli, model, failures):
         failures.check(output["reasons"] == expected["reasons"], f"row {index}: reasons")
         failures.check(output["model_version"] == model["model_version"], f"row {index}: model version")
         failures.check(list(output["contributions"]) == list(FEATURES), f"row {index}: contribution order")
-        same = output["probability"] == expected["probability"]
+        same = same_bits(output["probability"], expected["probability"])
         for name in FEATURES:
             wanted = expected["contributions"][name]
             gap = abs(output["contributions"][name] - wanted)
             worst_contribution = max(worst_contribution, gap)
-            same = same and output["contributions"][name] == wanted
+            same = same and same_bits(output["contributions"][name], wanted)
             failures.check(gap <= TOLERANCE["contribution_scaled"] * max(1.0, abs(wanted)),
                            f"row {index}: contribution {name}")
         identical += same
+        failures.check(same or not exact, f"row {index}: --exact, the score is not bit-identical to Python's")
     print(f"CSV rows: {len(rows)} ({scored} scored, {abstained} abstained), {identical} of {scored} scores "
           f"bit-identical, largest differences: probability {worst_probability:g}, "
           f"contribution {worst_contribution:g}")
+    return lines
+
+
+def example_policy(directory):
+    """A re-signed copy of the committed policy with EXAMPLE_THRESHOLDS, written next to the other test files."""
+    policy = copy.deepcopy(strict_json(POLICY_PATH.read_bytes()))
+    for name, threshold in EXAMPLE_THRESHOLDS.items():
+        policy["thresholds"][name] = threshold
+        policy["selection"][name]["feasible"] = True
+        policy["selection"][name]["score_threshold"] = threshold
+    del policy["artifact_integrity"]
+    path = Path(directory) / "example_policy.json"
+    path.write_text(json.dumps(seal_policy(policy), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
+def compare_policy_rows(cli, model, plain_lines, policy_path, failures, exact):
+    """Scores every CSV row with --policy. Each line must be the line without it, plus Python's calibration."""
+    policy = strict_json(policy_path.read_bytes())
+    rows = csv_rows()
+    payload = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    result = run([*cli, "--policy", str(policy_path), str(MODEL_PATH)], payload)
+    failures.check(result.returncode == 0, f"--policy run exited {result.returncode}: {result.stderr!r}")
+    lines = output_lines(result.stdout)
+    failures.check(len(lines) == len(rows) == len(plain_lines), f"{len(rows)} rows gave {len(lines)} lines")
+    actions = collections.Counter()
+    calibrated = identical = 0
+    worst = 0.0
+    for index, (row, line, plain) in enumerate(zip(rows, lines, plain_lines)):
+        output = json.loads(line)
+        failures.check(json.dumps(output, separators=(",", ":"), ensure_ascii=False) == line,
+                       f"policy row {index}: line is not what Python's json writes: {line}")
+        failures.check(line.startswith(plain[:-1] + ',"calibrated_score":') and list(output)[-4:] == POLICY_KEYS,
+                       f"policy row {index}: {line} does not extend {plain}")
+        expected = predict_portable(model, row)
+        result = apply_calibration(policy, expected["probability"]) if expected else None
+        wanted_action = policy_action(policy, result["risk_score"]) if result else "review_unscored"
+        actions[output.get("policy_action")] += 1
+        failures.check(output.get("policy_action") == wanted_action, f"policy row {index}: action {line}")
+        failures.check(output.get("policy_version") == policy["policy_version"], f"policy row {index}: version")
+        if result is None:
+            failures.check(output.get("calibrated_score", 0) is None and
+                           output.get("calibrated_probability", 0) is None,
+                           f"policy row {index}: expected no calibrated score, got {line}")
+            continue
+        calibrated += 1
+        difference = abs(output["calibrated_probability"] - result["probability"])
+        worst = max(worst, difference)
+        same = same_bits(output["calibrated_probability"], result["probability"])
+        identical += same
+        failures.check(output["calibrated_score"] == result["risk_score"], f"policy row {index}: calibrated score")
+        failures.check(difference <= TOLERANCE["calibrated_absolute"], f"policy row {index}: calibrated probability")
+        failures.check(same or not exact, f"policy row {index}: --exact, the calibration is not bit-identical")
+    shown = ", ".join(f"{name} {count}" for name, count in sorted(actions.items()))
+    print(f"--policy {policy_path.name}: {calibrated} calibrated, {identical} bit-identical, largest difference "
+          f"{worst:g}, actions: {shown}")
 
 
 def compare_lines(cli, model, failures):
@@ -111,7 +202,12 @@ def compare_lines(cli, model, failures):
     expected = predict_portable(model, base)
     payload = (f"{good}\r\n[1,]\n{{}}\n" + "[" * 70000 + "\n\xef\xbb\xbf" + good + "\n" + good).encode("latin-1")
     result = run([*cli, str(MODEL_PATH)], payload)
-    lines = [json.loads(line) for line in result.stdout.decode().splitlines()]
+    with_policy = run([*cli, "--policy", str(POLICY_PATH), str(MODEL_PATH)], payload)
+    plain_errors = [line for line in output_lines(result.stdout) if '"status":"error"' in line]
+    policy_errors = [line for line in output_lines(with_policy.stdout) if '"status":"error"' in line]
+    failures.check(with_policy.returncode == 3 and len(plain_errors) == 2 and policy_errors == plain_errors,
+                   f"--policy changes error lines or the exit code: {with_policy.returncode}")
+    lines = [json.loads(line) for line in output_lines(result.stdout)]
     failures.check(result.returncode == 3, f"malformed lines should exit 3, got {result.returncode}")
     statuses = [line["status"] for line in lines]
     failures.check(statuses == ["scored", "error", "abstained", "error", "scored", "scored"],
@@ -127,25 +223,41 @@ def compare_lines(cli, model, failures):
     longest = good + " " * (LINE_LIMIT - len(good))
     payload = (longest + "\n" + longest + "\r\n" + longest + " \n").encode()
     result = run([*cli, str(MODEL_PATH)], payload)
-    statuses = [json.loads(line)["status"] for line in result.stdout.decode().splitlines()]
+    statuses = [json.loads(line)["status"] for line in output_lines(result.stdout)]
     failures.check(statuses == ["scored", "scored", "error"] and result.returncode == 3,
                    f"64 KiB lines: {statuses}, exit {result.returncode}")
 
 
 def kor_status(name):
     return {"json": "input is not strict UTF-8 JSON or repeats an object key",
-            "too_large": "input exceeds a size, nesting or count limit"}[name]
+            "too_large": "input exceeds a size, nesting or count limit",
+            "policy_integrity": "policy content does not match its artifact_integrity digest",
+            "policy_model": "policy belongs to a different model file"}[name]
+
+
+def changed_digit(text, key):
+    """The text with the first digit after key changed, which breaks its artifact_integrity digest."""
+    marker = text.find(key)
+    digit = next(index for index in range(marker, len(text)) if text[index:index + 1].isdigit())
+    changed = b"1" if text[digit:digit + 1] != b"1" else b"2"
+    return text[:digit] + changed + text[digit + 1:]
 
 
 def compare_exit_codes(cli, failures):
     model_text = MODEL_PATH.read_bytes()
+    policy = str(POLICY_PATH)
     with tempfile.TemporaryDirectory() as directory:
         corrupt = Path(directory) / "corrupt.json"
-        marker = model_text.find(b'"intercept": ')
-        digit = next(index for index in range(marker, len(model_text)) if model_text[index:index + 1].isdigit())
-        changed = b"1" if model_text[digit:digit + 1] != b"1" else b"2"
-        failures.check(marker >= 0, "the model has an intercept")
-        corrupt.write_bytes(model_text[:digit] + changed + model_text[digit + 1:])
+        corrupt_policy = Path(directory) / "corrupt_policy.json"
+        # The same model with a byte order mark: it loads, but it is no longer the file the policy names.
+        marked = Path(directory) / "marked_model.json"
+        failures.check(b'"intercept": ' in model_text, "the model has an intercept")
+        corrupt.write_bytes(changed_digit(model_text, b'"intercept": '))
+        corrupt_policy.write_bytes(changed_digit(POLICY_PATH.read_bytes(), b'"slope": '))
+        marked.write_bytes(b"\xef\xbb\xbf" + model_text)
+        model = str(MODEL_PATH)
+        verified = (b'{"status":"valid","model_version":"els-lr-41383a34524c-s42",'
+                    b'"policy_version":"els-reliability-v1-validation-only"}\n')
         cases = [
             ([], 2, b""),
             (["-x"], 2, b""),
@@ -155,7 +267,20 @@ def compare_exit_codes(cli, failures):
             ([str(Path(directory) / "missing.json")], 1, b""),
             ([str(corrupt)], 1, b""),
             (["--verify", str(corrupt)], 1, b""),
-            (["--verify", str(MODEL_PATH)], 0, b'{"status":"valid","model_version":'),
+            (["--verify", model], 0, b'{"status":"valid","model_version":'),
+            (["-x", model], 2, b""),
+            (["--help", model], 2, b""),
+            (["--verify", "--verify", model], 2, b""),
+            (["--policy", policy], 2, b""),
+            (["--policy", policy, "--policy", policy, model], 2, b""),
+            (["--policy", policy, model], 0, b""),
+            (["--verify", "--policy", policy, model], 0, verified),
+            (["--policy", policy, "--verify", model], 0, verified),
+            (["--policy", str(Path(directory) / "missing.json"), model], 1, b""),
+            (["--policy", str(corrupt_policy), model], 1, b""),
+            (["--verify", "--policy", policy, str(corrupt)], 1, b""),
+            (["--verify", "--policy", policy, str(marked)], 1, b""),
+            (["--verify", str(marked)], 0, b'{"status":"valid","model_version":'),
         ]
         for arguments, code, prefix in cases:
             result = run([*cli, *arguments])
@@ -164,13 +289,17 @@ def compare_exit_codes(cli, failures):
             failures.check(result.stdout.startswith(prefix), f"kor-score {shown}: output {result.stdout[:80]!r}")
         stderr = run([*cli, str(corrupt)]).stderr.decode()
         failures.check("artifact_integrity digest" in stderr, f"corrupt model message: {stderr!r}")
+        stderr = run([*cli, "--policy", str(corrupt_policy), model]).stderr.decode()
+        failures.check(kor_status("policy_integrity") in stderr, f"corrupt policy message: {stderr!r}")
+        stderr = run([*cli, "--policy", policy, str(marked)]).stderr.decode()
+        failures.check(kor_status("policy_model") in stderr, f"policy for another model file message: {stderr!r}")
     print(f"exit codes: {len(cases)} cases")
 
 
 def compare_repr(tests, failures):
     result = run([*tests, "--repr-dump", str(REPR_COUNT), str(REPR_SEED)])
     failures.check(result.returncode == 0, f"--repr-dump exited {result.returncode}")
-    lines = result.stdout.decode().splitlines()
+    lines = output_lines(result.stdout)
     mismatches = 0
     for line in lines:
         bits, text = line.split(" ")
@@ -187,13 +316,18 @@ def main():
     parser.add_argument("build", type=Path, help="CMake build directory holding kor-score and kor_tests")
     parser.add_argument("--emulator", default="", metavar="COMMAND",
                         help="command that runs the programs of a cross build, such as an emulator")
+    parser.add_argument("--exact", action="store_true",
+                        help="also require every probability, contribution and calibration to be bit-identical")
     arguments = parser.parse_args()
     emulator = shlex.split(arguments.emulator)
     cli = [*emulator, str(arguments.build / "kor-score")]
     tests = [*emulator, str(arguments.build / "kor_tests")]
     model = validate_artifact(strict_json(MODEL_PATH.read_bytes()))
     failures = Failures()
-    compare_rows(cli, model, failures)
+    plain_lines = compare_rows(cli, model, failures, arguments.exact)
+    with tempfile.TemporaryDirectory() as directory:
+        for policy_path in (POLICY_PATH, example_policy(directory)):
+            compare_policy_rows(cli, model, plain_lines, policy_path, failures, arguments.exact)
     compare_lines(cli, model, failures)
     compare_exit_codes(cli, failures)
     compare_repr(tests, failures)
