@@ -20,6 +20,29 @@
 
 #include <stddef.h>
 
+/*
+ * Library version. While the major version is 0, a new minor version may
+ * change the binary interface, so the shared library's file name carries
+ * both numbers, as in libkor_score.so.0.1.
+ */
+#define KOR_VERSION_MAJOR 0
+#define KOR_VERSION_MINOR 1
+#define KOR_VERSION_PATCH 0
+
+/*
+ * Marks the functions of the public API. The library is compiled with hidden
+ * symbol visibility, so a shared build exports these functions and none of
+ * its internal helpers. Define KOR_API before including this header to
+ * replace the marking.
+ */
+#ifndef KOR_API
+#if defined(__GNUC__) && __GNUC__ >= 4 && !defined(_WIN32) && !defined(__CYGWIN__)
+#define KOR_API __attribute__((visibility("default")))
+#else
+#define KOR_API
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -131,16 +154,16 @@ typedef struct kor_policy kor_policy;
  * a terminating NUL. On success *model owns a new model that the caller
  * releases with kor_model_free(). On failure *model is NULL.
  */
-kor_status kor_model_load(const char *json, size_t length, kor_model **model);
+KOR_API kor_status kor_model_load(const char *json, size_t length, kor_model **model);
 
 /* Releases a model. Passing NULL is allowed. */
-void kor_model_free(kor_model *model);
+KOR_API void kor_model_free(kor_model *model);
 
 /* The model_version string of a loaded model, owned by the model. */
-const char *kor_model_version(const kor_model *model);
+KOR_API const char *kor_model_version(const kor_model *model);
 
 /* Marks every feature as missing. */
-void kor_features_init(kor_features *features);
+KOR_API void kor_features_init(kor_features *features);
 
 /*
  * Reads one JSON object with exactly the 11 feature names as keys. Values
@@ -149,14 +172,14 @@ void kor_features_init(kor_features *features);
  * kor_score() abstains as the Python reference does. Returns KOR_ERR_JSON
  * or KOR_ERR_TOO_LARGE when the text itself is not acceptable JSON.
  */
-kor_status kor_features_parse(const char *json, size_t length, kor_features *features);
+KOR_API kor_status kor_features_parse(const char *json, size_t length, kor_features *features);
 
 /*
  * Scores one attempt. Returns KOR_OK with *result filled in, or KOR_ABSTAIN
  * with *result zeroed when any feature is missing or outside its range.
  * The model is never modified, so one model can serve several threads.
  */
-kor_status kor_score(const kor_model *model, const kor_features *features, kor_result *result);
+KOR_API kor_status kor_score(const kor_model *model, const kor_features *features, kor_result *result);
 
 /*
  * Parses and validates a reliability policy file held in memory
@@ -168,13 +191,13 @@ kor_status kor_score(const kor_model *model, const kor_features *features, kor_r
  * kor_policy_free(). It keeps no reference to the model, which may be freed
  * first. On failure *policy is NULL.
  */
-kor_status kor_policy_load(const char *json, size_t length, const kor_model *model, kor_policy **policy);
+KOR_API kor_status kor_policy_load(const char *json, size_t length, const kor_model *model, kor_policy **policy);
 
 /* Releases a policy. Passing NULL is allowed. */
-void kor_policy_free(kor_policy *policy);
+KOR_API void kor_policy_free(kor_policy *policy);
 
 /* The policy_version string of a loaded policy, owned by the policy. */
-const char *kor_policy_version(const kor_policy *policy);
+KOR_API const char *kor_policy_version(const kor_policy *policy);
 
 /*
  * Calibrates an uncalibrated probability from kor_score() as
@@ -187,22 +210,22 @@ const char *kor_policy_version(const kor_policy *policy);
  * finite. The policy is never modified, so one policy can serve several
  * threads.
  */
-kor_status kor_calibrate(const kor_policy *policy, double probability, kor_calibrated *calibrated);
+KOR_API kor_status kor_calibrate(const kor_policy *policy, double probability, kor_calibrated *calibrated);
 
 /*
  * The policy's action for a calibrated risk score from 0 to 100. Any other
  * score, or a NULL policy, gives KOR_ACTION_REVIEW_UNSCORED.
  */
-kor_action kor_policy_action(const kor_policy *policy, int risk_score);
+KOR_API kor_action kor_policy_action(const kor_policy *policy, int risk_score);
 
 /* "review_unscored", "monitor", "mfa" or "review", or NULL for another value. */
-const char *kor_action_name(kor_action action);
+KOR_API const char *kor_action_name(kor_action action);
 
 /* The CSV and JSON name of a feature, such as "attempts_2m", or NULL. */
-const char *kor_feature_name(kor_feature feature);
+KOR_API const char *kor_feature_name(kor_feature feature);
 
 /* A short English description of a status code. */
-const char *kor_status_string(kor_status status);
+KOR_API const char *kor_status_string(kor_status status);
 
 #ifdef __cplusplus
 }

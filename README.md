@@ -110,7 +110,7 @@ Use invented values only. The published MFA code illustrates a flow; it is **not
 | **Evidence workbench** | Compare 30/60/120-second rule evidence and changes within one account/session without extending retention. |
 | **Provider boundary** | Signed, replay-protected events with separate producer/reviewer keys; recommendations only, in shadow mode. |
 | **Responsible release** | Frozen synthetic evaluations, attack-specific audit and a loader that refuses the blocked candidate. |
-| **Portable C scoring** | A C11 library and `kor-score` command line tool that reproduce the default model's scores, reasons and abstentions from its model file, and, with the reliability policy, the calibrated score that the app shows and the policy's action for that score. [C library guide](native/README.md) |
+| **Portable C scoring** | A C11 library and `kor-score` command line tool that reproduce the default model's scores, reasons and abstentions from its model file, and, with the reliability policy, the calibrated score that the app shows and the policy's action for that score. It installs as a static or shared library with pkg-config and CMake package files. [C library guide](native/README.md) |
 
 ## From sign-in to decision
 

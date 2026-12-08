@@ -1,0 +1,6 @@
+# CMake package file for the Kor C scoring library. find_package(kor_score) defines the imported
+# target kor::kor_score with the include directory of kor/score.h.
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/kor_scoreTargets.cmake")
+check_required_components(kor_score)

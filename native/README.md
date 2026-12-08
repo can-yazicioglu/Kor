@@ -2,7 +2,7 @@
 
 A portable C11 library and command line tool that reproduce the scores of the default Kor model from its existing model file, `models/demo_model.json` (`els-logistic-v1`), and the calibrated scores of its reliability policy, `models/reliability_policy.json` (`els-reliability-policy-v1`). It reimplements `predict_portable()` from `src/models/core.py` with the model checks of `validate_artifact()`, and `apply_calibration()` and `policy_action()` from `src/models/calibrate_reliability.py` with the policy checks of `validate_policy()`. It is tested against golden vectors written by the Python reference. It never trains, fits or changes the model or the policy.
 
-**Tested boundary:** x86-64 Linux (Ubuntu 24.04) with GCC 13 and Clang 18. The big-endian s390x Linux target is checked by building with the Ubuntu 24.04 GCC 13 cross compiler and running the programs under QEMU user-mode emulation on x86-64. It has not been built or run on Windows, macOS or IBM Z hardware, and it has no production or real-world validation. Its scores carry the same synthetic-data limits as the rest of the project, described in [what is actually validated](../README.md#what-is-actually-validated).
+**Tested boundary:** x86-64 Linux (Ubuntu 24.04) with GCC 13 and Clang 18. The shared library build is tested there with its ctest tests and the install check. The big-endian s390x Linux target is checked by building with the Ubuntu 24.04 GCC 13 cross compiler and running the programs under QEMU user-mode emulation on x86-64. It has not been built or run on Windows, macOS or IBM Z hardware, and it has no production or real-world validation. Its scores carry the same synthetic-data limits as the rest of the project, described in [what is actually validated](../README.md#what-is-actually-validated).
 
 ## Build and test
 
@@ -15,16 +15,45 @@ cmake --build native/build
 cmake --install native/build --prefix /tmp/kor-install
 ```
 
-The install step copies `libkor_score.a`, `include/kor/score.h` and `kor-score` under the prefix. Build options:
+The install step copies the library, `include/kor/score.h`, `kor-score`, a pkg-config file and a CMake package under the prefix, as described under [use from another project](#use-from-another-project). Build options:
 
 | Option | Default | Effect |
 |---|---|---|
+| `BUILD_SHARED_LIBS` | `OFF` | Build `libkor_score` as a shared library instead of a static one. Not supported on Windows yet. |
 | `KOR_WERROR` | `OFF` | Treat compiler warnings as errors. |
 | `KOR_SANITIZE` | `OFF` | Build with AddressSanitizer and UndefinedBehaviorSanitizer. |
 | `KOR_FUZZ` | `OFF` | Build the libFuzzer harnesses. Needs Clang. |
-| `KOR_BUILD_TESTS` | `ON` | Build the unit, command line and thread tests. |
+| `KOR_BUILD_TESTS` | `ON`, or `OFF` under `add_subdirectory()` | Build the unit, command line, example and thread tests. |
+| `KOR_INSTALL` | `ON`, or `OFF` under `add_subdirectory()` | Add the install rules for the library, the header, `kor-score` and the package files. |
 
 GCC and Clang builds use `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wformat=2` and `-ffp-contract=off`, which keeps every multiply and add separately rounded as in Python. The thread test needs POSIX threads and is skipped where they are missing.
+
+### Use from another project
+
+A static build installs `libkor_score.a`. A shared build installs `libkor_score.so.0.1.0` with the links `libkor_score.so.0.1` and `libkor_score.so`. Both install these files too:
+
+```text
+include/kor/score.h                          The public API
+bin/kor-score                                The command line tool, with the library code built in
+lib/pkgconfig/kor_score.pc                   For pkg-config
+lib/cmake/kor_score/kor_scoreConfig.cmake    For find_package(kor_score), with a version file and the targets
+```
+
+`lib` stands for the platform's library folder, such as `lib/x86_64-linux-gnu` for the `/usr` prefix on Debian and Ubuntu. The CMake package finds the library relative to its own location. The pkg-config file is written when it is installed, with the prefix of that install, so both still work after `cmake --install --prefix` puts the files somewhere else. With `DESTDIR`, as when building a distribution package, the pkg-config file keeps the configured prefix, and for `/usr` pkg-config then leaves the system folders out of the flags. With CMake:
+
+```cmake
+find_package(kor_score 0.1 CONFIG REQUIRED)
+target_link_libraries(app PRIVATE kor::kor_score)
+```
+
+A project that adds `native/` with `add_subdirectory()` links the same `kor::kor_score` target. There `KOR_BUILD_TESTS` and `KOR_INSTALL` default to `OFF`, so kor's tests and install rules stay out of that project unless it turns them on. With pkg-config, a static library also needs `--static`, which adds the math library:
+
+```bash
+cc -std=c11 app.c $(pkg-config --cflags kor_score) -o app $(pkg-config --libs kor_score)
+cc -std=c11 app.c $(pkg-config --cflags kor_score) -o app $(pkg-config --static --libs kor_score)
+```
+
+The library is compiled with hidden symbol visibility, and only the 14 functions that `include/kor/score.h` marks with `KOR_API` are visible. A shared library exports nothing else, and a shared library that another project builds from the static one does not export the internal helpers, such as the JSON reader and SHA-256, either. The header also builds as C++17. The version is `KOR_VERSION_MAJOR`, `KOR_VERSION_MINOR` and `KOR_VERSION_PATCH` in that header, now 0.1.0, and the build reads it from there. While the major version is 0, a new minor version may change the binary interface, for example with a new member of `kor_result`. So the shared library's name carries the minor version too, and the CMake package satisfies a request only for the same major and minor version. `kor-score` and the unit tests always have the library code built in, because they also use internal functions such as the JSON writer. In a shared build they use the same compiled objects as the shared library, and the example and thread tests link the shared library itself.
 
 ## Command line
 
@@ -86,7 +115,7 @@ A line is scored only when it is an object with exactly these eleven names and e
 
 ## C API
 
-The whole API is in [`include/kor/score.h`](include/kor/score.h).
+The whole API is in [`include/kor/score.h`](include/kor/score.h). This function scores one feature line and calibrates its score:
 
 ```c
 #include <stdio.h>
@@ -94,43 +123,49 @@ The whole API is in [`include/kor/score.h`](include/kor/score.h).
 
 #include <kor/score.h>
 
-/* model_text holds the bytes of models/demo_model.json. */
-int score_one(const char *model_text, size_t model_length, const char *line)
+/* model_text and policy_text hold the bytes of models/demo_model.json and
+   models/reliability_policy.json, and line holds one feature line. Returns 0
+   when the line was scored or abstained, and -1 when something was refused. */
+int score_one(const char *model_text, size_t model_length, const char *policy_text, size_t policy_length,
+              const char *line)
 {
     kor_model *model = NULL;
+    kor_policy *policy = NULL;
     kor_features features;
     kor_result result;
+    kor_calibrated calibrated;
     kor_status status = kor_model_load(model_text, model_length, &model);
+    if (status == KOR_OK) {
+        /* The policy must have been made for this model file. */
+        status = kor_policy_load(policy_text, policy_length, model, &policy);
+    }
     if (status != KOR_OK) {
-        fprintf(stderr, "model refused: %s\n", kor_status_string(status));
+        (void)fprintf(stderr, "model or policy refused: %s\n", kor_status_string(status));
+        kor_model_free(model);
         return -1;
     }
     status = kor_features_parse(line, strlen(line), &features);
-    if (status == KOR_OK) {
-        status = kor_score(model, &features, &result);
-    }
-    if (status == KOR_OK) {
-        printf("risk %d: %s\n", result.risk_score, result.reasons[0]);
+    if (status == KOR_OK && kor_score(model, &features, &result) == KOR_OK) {
+        (void)printf("risk %d: %s\n", result.risk_score, result.reasons[0]);
+        /* Only a result that kor_score() returned with KOR_OK has a probability to calibrate. */
+        if (kor_calibrate(policy, result.probability, &calibrated) == KOR_OK) {
+            (void)printf("calibrated %d: %s\n", calibrated.risk_score, kor_action_name(calibrated.action));
+        } else {
+            (void)printf("no calibrated score: %s\n", kor_action_name(calibrated.action));
+        }
+    } else if (status == KOR_OK) {
+        /* The model abstained, so there is no score to calibrate. */
+        (void)printf("no score: %s\n", kor_action_name(KOR_ACTION_REVIEW_UNSCORED));
     } else {
-        printf("no score: %s\n", kor_status_string(status));
+        (void)fprintf(stderr, "line refused: %s\n", kor_status_string(status));
     }
+    kor_policy_free(policy);
     kor_model_free(model);
-    return 0;
+    return status == KOR_OK ? 0 : -1;
 }
 ```
 
-To add the calibrated score, load the policy against the loaded model before the model is freed, and calibrate the probability of a result that `kor_score()` returned with `KOR_OK`. An abstained result holds a zero probability, which would calibrate like a real one, so check the status first. A line without a calibration gets the action `review_unscored`, as `kor-score` writes it.
-
-```c
-/* policy_text holds the bytes of models/reliability_policy.json. */
-kor_policy *policy = NULL;
-kor_calibrated calibrated;
-if (status == KOR_OK && kor_policy_load(policy_text, policy_length, model, &policy) == KOR_OK &&
-    kor_calibrate(policy, result.probability, &calibrated) == KOR_OK) {
-    printf("calibrated %d: %s\n", calibrated.risk_score, kor_action_name(calibrated.action));
-}
-kor_policy_free(policy);
-```
+Load the policy against the loaded model, before the model is freed. Calibrate only the probability of a result that `kor_score()` returned with `KOR_OK`, because an abstained result holds a zero probability, which would calibrate like a real one. An abstained line, and a scored line without a finite calibration, get the action `review_unscored`, as in the results of `kor-score`. A line that `kor_features_parse()` refuses gets no action, like an error result of `kor-score`. [`tests/example.c`](tests/example.c) is this function with a `main()` that reads the two files and exits with 1 when something is refused. For the first line of the [command line](#command-line) example it prints `risk 54` with the first reason and then `calibrated 13: review`, for the second it prints `no score: review_unscored`, and it refuses the third. ctest builds it from the public header and `kor_score` alone, and `tools/check_install.py` builds it against installed copies and checks that the code above is the code in that file.
 
 | Function | Purpose |
 |---|---|
@@ -174,6 +209,8 @@ Besides the GCC and Clang builds above, the `native` CI job runs these checks. C
 python3 native/tools/make_golden.py --check
 native/build/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
 python3 native/tools/crosscheck.py native/build --exact
+python3 native/tools/check_install.py
+CC=clang CXX=clang++ python3 native/tools/check_install.py
 
 cmake -S native -B native/build-asan -DCMAKE_BUILD_TYPE=Debug -DKOR_WERROR=ON -DKOR_SANITIZE=ON
 cmake --build native/build-asan
@@ -189,7 +226,7 @@ cppcheck --enable=warning,style,performance,portability --error-exitcode=1 --std
 run-clang-tidy -p native/build -quiet
 ```
 
-The job runs the same two `--exact` commands for its Clang build. The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
+The job runs the same two `--exact` commands for its Clang build. `tools/check_install.py` makes a static and a shared build, runs their ctest tests and installs each under a temporary prefix, away from the prefix it was configured with. It then builds `tests/example.c` against each installed copy with `find_package(kor_score)` and with pkg-config, and runs it. It also checks that the header marks every function it declares with `KOR_API`, the installed files, the shared library's name and exported functions, the hidden visibility of everything else in the static library, the prefix and flags of the pkg-config file, also under `DESTDIR`, the package versions, that the CMake package accepts a request only for its own major and minor version, the header as C++17 and the installed `kor-score`. Last, it builds `tests/example.c` in a project that adds `native/` with `add_subdirectory()`, checks that this adds none of kor's tests or install rules, and runs it on the three lines of the command line example. It needs `pkg-config`, and `readelf` and `nm` from GNU binutils. The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
 
 The fuzz harnesses cover the four parsers of untrusted input: the JSON reader with its canonical writer, the model loader, the policy loader and the feature parser. `fuzz_model` and `fuzz_policy` re-sign each mutated file so that mutations reach the contract checks instead of stopping at the digest. `fuzz_policy` loads each policy against the committed model, so a mutated policy that keeps its binding is calibrated too. Each run below lasts 60 seconds:
 
@@ -236,9 +273,9 @@ The emulated run covers the byte order, the `char` sign, the s390x C library and
 
 ```text
 include/kor/score.h   Public API
-cmake/                Toolchain file for the s390x cross build
+cmake/                Toolchain file for the s390x cross build, pkg-config and CMake package templates
 src/                  JSON reader and canonical writer, SHA-256, model loading and scoring, policy loading and calibration, kor-score
-tests/                Unit and parity tests, thread test, golden vectors
-tools/                Golden vector generator and the Python cross-check
+tests/                Unit and parity tests, thread test, API example and its consumer project, golden vectors
+tools/                Golden vector generator, the Python cross-check and the install check
 fuzz/                 libFuzzer harnesses and their small seed corpora
 ```

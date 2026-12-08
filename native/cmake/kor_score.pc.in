@@ -1,0 +1,10 @@
+prefix=@KOR_PC_PREFIX@
+libdir=@KOR_PC_LIBDIR@
+includedir=@KOR_PC_INCLUDEDIR@
+
+Name: kor_score
+Description: Portable C11 scoring for the Kor session-risk model
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lkor_score
+Libs.private: -lm
+Cflags: -I${includedir}

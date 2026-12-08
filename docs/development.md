@@ -41,7 +41,7 @@ python3 native/tools/make_golden.py --check
 python3 native/tools/crosscheck.py native/build
 ```
 
-If the Python reference changes, `python3 native/tools/make_golden.py` rewrites the golden vectors. Its model and policy edits match exact text in `models/demo_model.json` and `models/reliability_policy.json`, so a changed model or policy also needs those edits updated first. The [C library guide](../native/README.md) lists the sanitizer, valgrind, static-analysis and fuzzing commands that the `native` CI job runs, and the big-endian s390x commands of the `native-s390x` job.
+If the Python reference changes, `python3 native/tools/make_golden.py` rewrites the golden vectors. Its model and policy edits match exact text in `models/demo_model.json` and `models/reliability_policy.json`, so a changed model or policy also needs those edits updated first. After a change to the build, the public header or the API example, `python3 native/tools/check_install.py` installs a static and a shared build and builds a program against each, as another project would. The [C library guide](../native/README.md) lists the sanitizer, valgrind, static-analysis and fuzzing commands that the `native` CI job runs, and the big-endian s390x commands of the `native-s390x` job.
 
 ## Release-file verification
 
