@@ -18,7 +18,8 @@ configured with. It then checks:
 - that the versions of the pkg-config file and the CMake package are KOR_VERSION_* of the header,
   and that the CMake package accepts a request for its own major and minor version and refuses
   one for another minor version,
-- that the installed kor-score accepts the committed model and policy.
+- that the installed kor-score accepts the committed model and policy,
+- that the installed kor-score and shared library pass tools/check_hardening.py.
 
 It also checks that include/kor/score.h marks every function it declares with KOR_API, that the
 C API example in native/README.md is the code in tests/example.c, and that tests/example.c builds
@@ -49,6 +50,7 @@ HEADER = NATIVE / "include" / "kor" / "score.h"
 EXAMPLE = NATIVE / "tests" / "example.c"
 CONSUMER = NATIVE / "tests" / "consumer"
 README = NATIVE / "README.md"
+HARDENING = NATIVE / "tools" / "check_hardening.py"
 MODEL = ROOT / "models" / "demo_model.json"
 POLICY = ROOT / "models" / "reliability_policy.json"
 # The three lines of the command line example in native/README.md.
@@ -338,6 +340,13 @@ def check_kind(checker: Checker, kind: str, version: str, api: set[str]) -> None
         [prefix / bindir / "kor-score", "--verify", "--policy", POLICY, MODEL], what=f"{kind} installed kor-score"
     )
     checker.check('"policy_version":"' in tool, f"{kind}: the installed kor-score did not report the policy")
+
+    hardened = [prefix / bindir / "kor-score"] + ([prefix / libdir / f"libkor_score.so.{version}"] if shared else [])
+    done = checker.attempt([sys.executable, HARDENING, *hardened], what=f"{kind} check_hardening.py")
+    checker.check(
+        done.returncode == 0,
+        f"{kind}: check_hardening.py exited with {done.returncode}:\n{(done.stdout + done.stderr).strip()}",
+    )
 
 
 def check_subdirectory(checker: Checker) -> None:

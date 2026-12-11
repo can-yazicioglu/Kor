@@ -21,12 +21,41 @@ The install step copies the library, `include/kor/score.h`, `kor-score`, a pkg-c
 |---|---|---|
 | `BUILD_SHARED_LIBS` | `OFF` | Build `libkor_score` as a shared library instead of a static one. Not supported on Windows yet. |
 | `KOR_WERROR` | `OFF` | Treat compiler warnings as errors. |
+| `KOR_HARDEN` | `ON` | Build with the stack protection, fortified libc calls, full RELRO and other flags under [hardening](#hardening). |
 | `KOR_SANITIZE` | `OFF` | Build with AddressSanitizer and UndefinedBehaviorSanitizer. |
 | `KOR_FUZZ` | `OFF` | Build the libFuzzer harnesses. Needs Clang. |
 | `KOR_BUILD_TESTS` | `ON`, or `OFF` under `add_subdirectory()` | Build the unit, command line, example and thread tests. |
 | `KOR_INSTALL` | `ON`, or `OFF` under `add_subdirectory()` | Add the install rules for the library, the header, `kor-score` and the package files. |
 
 GCC and Clang builds use `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wformat=2` and `-ffp-contract=off`, which keeps every multiply and add separately rounded as in Python. The thread test needs POSIX threads and is skipped where they are missing.
+
+### Hardening
+
+With `KOR_HARDEN`, which is on by default, GCC and Clang builds for targets other than Windows add these flags from the [OpenSSF compiler options hardening guide](https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++). Each is added only where the compiler or linker accepts it, and only to kor's own targets, so a project that adds `native/` with `add_subdirectory()` keeps its own flags.
+
+| Flags | Effect |
+|---|---|
+| `-fstack-protector-strong` | A canary in each function that has a local array or takes the address of a local variable, checked before the function returns. |
+| `-fstack-clash-protection` | Large stack allocations are probed page by page, so that they cannot jump over the guard page below the stack. |
+| `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` | glibc checks calls such as `memcpy()` and `snprintf()` against the size of their destination. Level 3 needs GCC 12 or Clang 9, so with an older compiler the build uses level 2, the highest level that compiles without a warning. Only in `Release`, `RelWithDebInfo` and `MinSizeRel` builds, because it needs optimization. |
+| `-fstrict-flex-arrays=3` | Only an array declared as `[]` counts as a flexible array member, so the fortified calls also use the declared size of any other array at the end of a structure. |
+| `-fcf-protection=full` | On x86, marks the code for the indirect branch tracking and shadow stacks of Intel CET. |
+| `-mbranch-protection=standard` | On AArch64, branch target identification and return address signing. |
+| `-fPIE -pie` and `-fPIC` | Position-independent programs and library code, which address space layout randomization can move. |
+| `-Wl,-z,relro -Wl,-z,now` | Full RELRO: every function is bound at startup, and the global offset table is then read-only. |
+| `-Wl,-z,noexecstack` | A non-executable stack. |
+
+The sanitizers do not support fortified libc calls, so builds with `KOR_SANITIZE`, `KOR_FUZZ` or `-fsanitize=` in `CMAKE_C_FLAGS` undefine `_FORTIFY_SOURCE` instead, which some compilers define by default.
+
+Ubuntu's GCC already enables most of these protections by default, but Clang and many other compilers do not. Without `KOR_HARDEN`, a Clang 18 build of `kor-score` on Ubuntu 24.04 has no stack protector, no fortified libc calls, partial RELRO and no CET marking. The flags change no result: the exact checks under [all checks](#all-checks) pass with them for the GCC, Clang and s390x builds. In a local run on 11 December 2026, scoring 100,000 feature lines with `--policy` took about 11.7 seconds of processor time before and after, with GCC 13 and with Clang 18, and wrote the same bytes. The medians of 9 runs differed by 0.5 percent or less. Packagers who apply their own flags, as Linux distributions do, can turn `KOR_HARDEN` off. MSVC builds get none of these flags, and MSVC enables its stack checks (`/GS`), ASLR and DEP by default. AArch64 builds have not been tested.
+
+The guide lists more options. Two are left out on purpose: `-Wl,-z,nodlopen` would stop programs from loading the shared library with `dlopen()`, as Python's `ctypes` does, and `-ftrivial-auto-var-init=zero` would hide reads of uninitialized variables from valgrind, which CI runs on the release build. Others, such as `-fzero-call-used-regs=used-gpr`, `-fno-strict-overflow`, `-fno-strict-aliasing`, `-fno-delete-null-pointer-checks` and the linker's `--as-needed`, are not used.
+
+[`tools/check_hardening.py`](tools/check_hardening.py) reads a program or shared library with `readelf`, without running it, and checks for a position-independent executable, no text relocations, full RELRO, a non-executable stack, the stack protector, fortified libc calls where the file uses glibc, and the CET marking on x86. It reads the stack protector and the fortified calls from the file's imports, so it reports them as not checked for a statically linked file. A file whose every fortifiable call the compiler proved safe imports no `__*_chk` function either, while `kor-score` and the shared library import several. `--no-fortify` leaves out the fortified calls, for Debug builds, which are not fortified. It does not check stack clash protection or strict flexible arrays, which leave no mark in the file, or AArch64 branch protection.
+
+```bash
+python3 native/tools/check_hardening.py native/build/kor-score
+```
 
 ### Use from another project
 
@@ -209,6 +238,7 @@ Besides the GCC and Clang builds above, the `native` CI job runs these checks. C
 python3 native/tools/make_golden.py --check
 native/build/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
 python3 native/tools/crosscheck.py native/build --exact
+python3 native/tools/check_hardening.py native/build/kor-score
 python3 native/tools/check_install.py
 CC=clang CXX=clang++ python3 native/tools/check_install.py
 
@@ -226,7 +256,7 @@ cppcheck --enable=warning,style,performance,portability --error-exitcode=1 --std
 run-clang-tidy -p native/build -quiet
 ```
 
-The job runs the same two `--exact` commands for its Clang build. `tools/check_install.py` makes a static and a shared build, runs their ctest tests and installs each under a temporary prefix, away from the prefix it was configured with. It then builds `tests/example.c` against each installed copy with `find_package(kor_score)` and with pkg-config, and runs it. It also checks that the header marks every function it declares with `KOR_API`, the installed files, the shared library's name and exported functions, the hidden visibility of everything else in the static library, the prefix and flags of the pkg-config file, also under `DESTDIR`, the package versions, that the CMake package accepts a request only for its own major and minor version, the header as C++17 and the installed `kor-score`. Last, it builds `tests/example.c` in a project that adds `native/` with `add_subdirectory()`, checks that this adds none of kor's tests or install rules, and runs it on the three lines of the command line example. It needs `pkg-config`, and `readelf` and `nm` from GNU binutils. The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
+The job runs the same two `--exact` commands and the hardening check for its Clang build. `tools/check_install.py` makes a static and a shared build, runs their ctest tests and installs each under a temporary prefix, away from the prefix it was configured with. It then builds `tests/example.c` against each installed copy with `find_package(kor_score)` and with pkg-config, and runs it. It also checks that the header marks every function it declares with `KOR_API`, the installed files, the shared library's name and exported functions, the hidden visibility of everything else in the static library, the prefix and flags of the pkg-config file, also under `DESTDIR`, the package versions, that the CMake package accepts a request only for its own major and minor version, the header as C++17 and the installed `kor-score`. The installed `kor-score` and shared library must also pass `tools/check_hardening.py`. Last, it builds `tests/example.c` in a project that adds `native/` with `add_subdirectory()`, checks that this adds none of kor's tests or install rules, and runs it on the three lines of the command line example. It needs `pkg-config`, and `readelf` and `nm` from GNU binutils. The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
 
 The fuzz harnesses cover the four parsers of untrusted input: the JSON reader with its canonical writer, the model loader, the policy loader and the feature parser. `fuzz_model` and `fuzz_policy` re-sign each mutated file so that mutations reach the contract checks instead of stopping at the digest. `fuzz_policy` loads each policy against the committed model, so a mutated policy that keeps its binding is calibrated too. Each run below lasts 60 seconds:
 
@@ -253,6 +283,7 @@ The `native-s390x` CI job builds the library for the s390x Linux target, the big
 sudo apt-get install --yes --no-install-recommends gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user locales
 cmake -S native -B native/build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/s390x-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
 cmake --build native/build-s390x
+python3 native/tools/check_hardening.py native/build-s390x/kor-score
 mkdir -p native/build-s390x/locales
 localedef --big-endian -i de_DE -f UTF-8 native/build-s390x/locales/de_DE.UTF-8
 localedef --big-endian -i ps_AF -f UTF-8 native/build-s390x/locales/ps_AF.UTF-8
@@ -261,7 +292,7 @@ LOCPATH="$PWD/native/build-s390x/locales" qemu-s390x -L /usr/s390x-linux-gnu nat
 python3 native/tools/crosscheck.py native/build-s390x --exact --emulator "qemu-s390x -L /usr/s390x-linux-gnu"
 ```
 
-CMake finds the relative toolchain path in `native/`. The [toolchain file](cmake/s390x-linux-gnu.cmake) makes ctest start each test program through `qemu-s390x`, and `--emulator` does the same for the cross-check. The s390x C library cannot use the host's little-endian locale files, so the commands build big-endian copies of the two test locales and set `LOCPATH` only for the ctest run and the direct `kor_tests` run, since the host's own programs cannot read those copies. Without them the locale test reports that it was skipped.
+CMake finds the relative toolchain path in `native/`. The [toolchain file](cmake/s390x-linux-gnu.cmake) makes ctest start each test program through `qemu-s390x`, and `--emulator` does the same for the cross-check. The hardening check reads the s390x `kor-score` with the host's `readelf` and does not run it. The s390x C library cannot use the host's little-endian locale files, so the commands build big-endian copies of the two test locales and set `LOCPATH` only for the ctest run and the direct `kor_tests` run, since the host's own programs cannot read those copies. Without them the locale test reports that it was skipped.
 
 In a local run on Ubuntu 24.04 on 3 December 2026, with GCC 13.3 and QEMU 8.2, the build had no warnings, all 4 ctest tests passed, the unit tests ran 26,448 checks including both locales, and all 16,310 scored rows of the cross-check were bit-identical to Python. The 9 exit code cases and the 199,927 `repr()` comparisons matched too. To confirm that the job catches bugs the x86-64 checks miss, the SHA-256 code was changed to read each message word with `memcpy` and a byte swap, which is correct only on a little-endian machine. That change still passed the x86-64 GCC and Clang tests and the x86-64 cross-check, and it failed all 4 s390x tests and the s390x cross-check.
 
@@ -276,6 +307,6 @@ include/kor/score.h   Public API
 cmake/                Toolchain file for the s390x cross build, pkg-config and CMake package templates
 src/                  JSON reader and canonical writer, SHA-256, model loading and scoring, policy loading and calibration, kor-score
 tests/                Unit and parity tests, thread test, API example and its consumer project, golden vectors
-tools/                Golden vector generator, the Python cross-check and the install check
+tools/                Golden vector generator, the Python cross-check, the install check and the hardening check
 fuzz/                 libFuzzer harnesses and their small seed corpora
 ```

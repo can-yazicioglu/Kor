@@ -16,6 +16,7 @@ project(kor_score VERSION ${KOR_VERSION_MAJOR}.${KOR_VERSION_MINOR}.${KOR_VERSIO
 
 option(BUILD_SHARED_LIBS "Build libkor_score as a shared library instead of a static one" OFF)
 option(KOR_WERROR "Treat compiler warnings as errors" OFF)
+option(KOR_HARDEN "Build with stack protection, fortified libc calls, full RELRO and other hardening" ON)
 option(KOR_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(KOR_FUZZ "Build the libFuzzer harnesses (Clang only)" OFF)
 # Tests and install rules are on by default when native/ is the top-level project, and off when
@@ -49,6 +50,78 @@ elseif(MSVC)
   if(KOR_WERROR)
     add_compile_options(/WX)
   endif()
+endif()
+
+# Sanitizer builds: KOR_SANITIZE, KOR_FUZZ, or -fsanitize= in CMAKE_C_FLAGS, as in the ThreadSanitizer
+# build of the README.
+if(KOR_SANITIZE OR KOR_FUZZ OR CMAKE_C_FLAGS MATCHES "-fsanitize=")
+  set(kor_sanitized ON)
+else()
+  set(kor_sanitized OFF)
+endif()
+
+# Hardening for GCC and Clang, from the OpenSSF compiler options hardening guide, except on Windows,
+# where MinGW needs other link options for the stack protector. Each flag is used only where the
+# compiler or linker accepts it, so x86-64, AArch64, s390x and targets that are not ELF each get the
+# flags that apply to them. tools/check_hardening.py checks the result.
+if(KOR_HARDEN AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT WIN32 AND NOT CYGWIN)
+  include(CheckCCompilerFlag)
+  include(CheckCSourceCompiles)
+  # Position-independent programs and library objects, which address space layout randomization
+  # can move. The static library can then also be linked into a shared library. Programs get -pie
+  # here instead of through check_pie_supported(), whose result is cached for the whole build and
+  # would change how a project that adds native/ links its own programs.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  set(CMAKE_REQUIRED_FLAGS -fPIE)
+  set(CMAKE_REQUIRED_LINK_OPTIONS -pie)
+  check_c_source_compiles("int main(void) { return 0; }" KOR_HAS_PIE_LINK)
+  unset(CMAKE_REQUIRED_FLAGS)
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if(KOR_HAS_PIE_LINK)
+    add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-pie>")
+  endif()
+  # Stack canaries, stack clash probes, declared bounds for trailing arrays, and control-flow
+  # protection: CET on x86, and BTI with return address signing on AArch64.
+  foreach(flag -fstack-protector-strong -fstack-clash-protection -fstrict-flex-arrays=3
+               -fcf-protection=full -mbranch-protection=standard)
+    string(MAKE_C_IDENTIFIER "KOR_HAS${flag}" kor_accepted)
+    check_c_compiler_flag(${flag} ${kor_accepted})
+    if(${kor_accepted})
+      add_compile_options(${flag})
+    endif()
+  endforeach()
+  # Fortified libc calls need optimization, and the sanitizers do not support them. Level 3 needs
+  # GCC 12 or Clang 9, and glibc 2.34 warns that an older compiler gets level 2, so the level is the
+  # highest one that compiles without a warning. -U first replaces a level that the compiler
+  # defines by default.
+  if(NOT kor_sanitized)
+    set(kor_optimized "$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>")
+    foreach(level 3 2)
+      set(CMAKE_REQUIRED_FLAGS "-O2 -Werror -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=${level}")
+      check_c_source_compiles("#include <stdio.h>\nint main(void) { return 0; }" KOR_HAS_FORTIFY_${level})
+      unset(CMAKE_REQUIRED_FLAGS)
+      if(KOR_HAS_FORTIFY_${level})
+        add_compile_options("$<${kor_optimized}:-U_FORTIFY_SOURCE>" "$<${kor_optimized}:-D_FORTIFY_SOURCE=${level}>")
+        break()
+      endif()
+    endforeach()
+  endif()
+  # Full RELRO, which binds every function at startup and then makes the global offset table
+  # read-only, and a non-executable stack, on targets whose linker takes these ELF options. GNU ld
+  # only warns about a -z option that it does not know.
+  set(kor_link_flags -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack)
+  set(CMAKE_REQUIRED_LINK_OPTIONS ${kor_link_flags})
+  check_c_source_compiles("int main(void) { return 0; }" KOR_HAS_ELF_LINK_HARDENING
+                          FAIL_REGEX "-z [^ ]+ ignored" "unknown -z")
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if(KOR_HAS_ELF_LINK_HARDENING)
+    add_link_options(${kor_link_flags})
+  endif()
+endif()
+
+# The sanitizers do not support fortified libc calls, which some compilers enable by default.
+if(kor_sanitized AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(-U_FORTIFY_SOURCE)
 endif()
 
 if(KOR_SANITIZE)
