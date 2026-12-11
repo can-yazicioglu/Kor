@@ -60,6 +60,7 @@ jobs:
           cat native/build/unit.txt
           grep -q 'locale check: de_DE' native/build/unit.txt
           grep -q 'locale check: ps_AF' native/build/unit.txt
+          python native/tools/check_hardening.py native/build/kor-score
       - name: Clang build and tests
         run: |
           CC=clang cmake -S native -B native/build-clang -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
@@ -67,6 +68,7 @@ jobs:
           (cd native/build-clang && ctest --output-on-failure)
           native/build-clang/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
           python native/tools/crosscheck.py native/build-clang --exact
+          python native/tools/check_hardening.py native/build-clang/kor-score
       - name: AddressSanitizer and UndefinedBehaviorSanitizer
         run: |
           cmake -S native -B native/build-asan -DCMAKE_BUILD_TYPE=Debug -DKOR_WERROR=ON -DKOR_SANITIZE=ON
@@ -118,6 +120,7 @@ jobs:
         run: |
           cmake -S native -B native/build-s390x -DCMAKE_TOOLCHAIN_FILE=cmake/s390x-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
           cmake --build native/build-s390x
+          python native/tools/check_hardening.py native/build-s390x/kor-score
       - name: Big-endian test locales
         run: |
           mkdir -p native/build-s390x/locales
