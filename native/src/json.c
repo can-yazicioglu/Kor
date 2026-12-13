@@ -1,5 +1,6 @@
 #include "json.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -720,53 +721,83 @@ static int step_digits(char *digits, size_t count, int delta)
 }
 
 /*
+ * Writes the first `precision` significant digits of value, correctly
+ * rounded, and the decimal exponent of the first digit, as "%.*e" does.
+ */
+static int rounded_digits(double value, int precision, char *digits, size_t size, int *exponent)
+{
+    char text[64];
+    size_t n = 0;
+    const char *at;
+    long decimal_exponent;
+    int written = snprintf(text, sizeof text, "%.*e", precision - 1, value);
+    if (written < 0 || (size_t)written >= sizeof text) {
+        return -1;
+    }
+    /* Keep only the digits: the decimal point between them depends on the locale. */
+    for (at = text; *at != '\0' && *at != 'e' && *at != 'E'; at++) {
+        if (*at >= '0' && *at <= '9' && n < size) {
+            digits[n++] = *at;
+        }
+    }
+    if (*at == '\0' || n != (size_t)precision) {
+        return -1;
+    }
+    decimal_exponent = strtol(at + 1, NULL, 10);
+    if (decimal_exponent < -400 || decimal_exponent > 400) {
+        return -1;
+    }
+    *exponent = (int)decimal_exponent;
+    return 0;
+}
+
+/*
  * Finds the shortest decimal digits that read back as value, preferring the
  * nearest when several of that length exist, as Python's repr does. For each
  * length the correctly rounded digits are tried first. When they fall
  * outside the rounding interval (which is lopsided at powers of two), only
  * their neighbour on the wider side can be inside it.
+ *
+ * For a normal value one check covers every length up to DBL_DIG (15). A
+ * decimal that reads back as a normal double lies within 2^-53 of it,
+ * relative to its size. Let 10^k be the largest power of ten at or below the
+ * value. Decimals of up to 15 digits below 10^k are at most 10^k - 10^(k-15),
+ * too far below to read back, since 2^-53 is less than 10^-15. From 10^k up
+ * they are all multiples of 10^(k-14), which is more than 10^-15 of the
+ * value, and 2^-53 is less than half of that. So a decimal of up to 15
+ * digits that reads back is the 15-digit rounding of the value, perhaps with
+ * zeros at its end. If that rounding does not read back, no shorter decimal
+ * does, and the search goes on at 16 digits. This holds in the default
+ * rounding mode, round to nearest, which Python always uses. Subnormal values
+ * have fewer significant bits, so their search starts at 1 digit.
  */
 static int shortest_digits(double value, char *digits, size_t *count, int *exponent)
 {
-    int precision;
-    for (precision = 1; precision <= 17; precision++) {
-        char text[64];
-        char candidate[24];
-        size_t n = 0;
-        const char *at;
-        int written = snprintf(text, sizeof text, "%.*e", precision - 1, value);
-        long decimal_exponent;
+    char candidate[24];
+    int precision = 1;
+    int found = 0;
+    if (value >= DBL_MIN) {
+        if (rounded_digits(value, DBL_DIG, candidate, sizeof candidate, exponent) != 0) {
+            return -1;
+        }
+        *count = DBL_DIG;
+        memcpy(digits, candidate, DBL_DIG);
+        found = round_trips(digits, DBL_DIG, *exponent, value);
+        precision = DBL_DIG + 1;
+    }
+    for (; !found && precision <= 17; precision++) {
+        size_t n = (size_t)precision;
         int delta;
-        if (written < 0 || (size_t)written >= sizeof text) {
+        if (rounded_digits(value, precision, candidate, sizeof candidate, exponent) != 0) {
             return -1;
         }
-        /* Keep only the digits: the decimal point between them depends on the locale. */
-        for (at = text; *at != '\0' && *at != 'e' && *at != 'E'; at++) {
-            if (*at >= '0' && *at <= '9' && n < sizeof candidate) {
-                candidate[n++] = *at;
-            }
-        }
-        if (*at == '\0' || n != (size_t)precision) {
-            return -1;
-        }
-        decimal_exponent = strtol(at + 1, NULL, 10);
-        if (decimal_exponent < -400 || decimal_exponent > 400) {
-            return -1;
-        }
-        *exponent = (int)decimal_exponent;
         *count = n;
-        if (precision == 17 || round_trips(candidate, n, *exponent, value)) {
+        memcpy(digits, candidate, n);
+        /* 17 digits always read back. */
+        found = precision == 17 || round_trips(digits, n, *exponent, value);
+        for (delta = 1; !found && delta >= -1; delta -= 2) {
             memcpy(digits, candidate, n);
-            break;
-        }
-        for (delta = 1; delta >= -1; delta -= 2) {
-            memcpy(digits, candidate, n);
-            if (step_digits(digits, n, delta) && round_trips(digits, n, *exponent, value)) {
-                break;
-            }
-        }
-        if (delta >= -1) {
-            break;
+            found = step_digits(digits, n, delta) && round_trips(digits, n, *exponent, value);
         }
     }
     while (*count > 1 && digits[*count - 1] == '0') {

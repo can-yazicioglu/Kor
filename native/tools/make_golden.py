@@ -598,6 +598,12 @@ def repr_cases():
             values.append(value)
         values.append(rng.random() * 10 ** rng.randint(-6, 20))
         values.append(rng.randint(1, 10 ** rng.randint(1, 17)) / 10 ** rng.randint(0, 12))
+    # Next to powers of ten, where the 15-digit rounding can carry into the next power, and next to the smallest
+    # normal value, where the shortest digits of a subnormal value need a search of their own.
+    for exponent in range(-7, 23):
+        power = float(f"1e{exponent}")
+        values += [math.nextafter(power, 0.0), math.nextafter(power, math.inf)]
+    values += [math.nextafter(sys.float_info.min, 0.0), math.nextafter(sys.float_info.min, 1.0)]
     cases = []
     for value in values:
         bits = struct.unpack("<Q", struct.pack("<d", value))[0]

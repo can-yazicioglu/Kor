@@ -46,7 +46,7 @@ from src.models.calibrate_reliability import apply_calibration, policy_action, s
 from src.models.core import FEATURES, predict_portable, validate_artifact  # noqa: E402
 from src.runtime.service import strict_json  # noqa: E402
 
-REPR_COUNT = 200000
+REPR_COUNT = 300000
 REPR_SEED = 20261128
 LINE_LIMIT = 64 * 1024
 # Thresholds for a re-signed copy of the policy, only to exercise every action on the synthetic rows. The

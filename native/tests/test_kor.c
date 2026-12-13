@@ -286,6 +286,17 @@ static void test_repr(const kj_document *golden)
         {DBL_TRUE_MIN, "5e-324"},
         {0.1 + 0.2, "0.30000000000000004"},
         {123456789.0, "123456789.0"},
+        /* The 16-digit roundings 9.949999999999999 and 9.999999999999999e+22 read back too, but are longer. */
+        {9.95, "9.95"},
+        {1e23, "1e+23"},
+        /* The 15-digit rounding is 1.00000000000000, which reads back as 1.0. */
+        {0.9999999999999999, "0.9999999999999999"},
+        {1.0 / 3.0, "0.3333333333333333"},
+        /* The 16-digit rounding 7.120236347223044e-307 does not read back, its neighbour above does. */
+        {0x1p-1017, "7.120236347223045e-307"},
+        /* Subnormal: the 15-digit rounding 9.88131291682493e-324 reads back too, but is longer. */
+        {0x1p-1073, "1e-323"},
+        {0x0.fffffffffffffp-1022, "2.225073858507201e-308"},
     };
     const kj_value *cases = member(golden, kj_root(golden), "repr_cases");
     char text[KJ_REPR_SIZE];
@@ -1238,7 +1249,7 @@ static int repr_dump(const char *count_text, const char *seed_text)
         double value;
         char text[KJ_REPR_SIZE];
         uint64_t stored;
-        switch (i % 4) {
+        switch (i % 6) {
         case 0:
             value = from_bits(bits);
             break;
@@ -1256,9 +1267,37 @@ static int repr_dump(const char *count_text, const char *seed_text)
             value = strtod(decimal, NULL);
             break;
         }
-        default:
+        case 3:
             value = ldexp((double)(1 + 2 * (bits % 8)), (int)(bits % 2098) - 1074);
             break;
+        case 4: {
+            /* Near the middle between two 15-digit decimals, where their rounding turns. */
+            char decimal[48];
+            uint64_t digits = UINT64_C(100000000000000) + next_random(&state) % UINT64_C(900000000000000);
+            if (snprintf(decimal, sizeof decimal, "%" PRIu64 "5e%d", digits, (int)(bits % 633) - 340) < 0) {
+                return 1;
+            }
+            value = strtod(decimal, NULL);
+            if (bits >> 62 == 1) {
+                value = nextafter(value, INFINITY);
+            } else if (bits >> 62 == 2) {
+                value = nextafter(value, 0.0);
+            }
+            break;
+        }
+        default: {
+            /* Next to a power of ten, or to the smallest normal value. */
+            char decimal[16];
+            if (bits >> 63) {
+                value = from_bits(UINT64_C(0x0010000000000000) - UINT64_C(1048576) + bits % UINT64_C(2097152));
+                break;
+            }
+            if (snprintf(decimal, sizeof decimal, "1e%d", (int)(bits % 632) - 323) < 0) {
+                return 1;
+            }
+            value = nextafter(strtod(decimal, NULL), bits >> 62 ? INFINITY : 0.0);
+            break;
+        }
         }
         if (!isfinite(value)) {
             continue;
