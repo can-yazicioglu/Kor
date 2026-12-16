@@ -136,3 +136,52 @@ jobs:
           grep -q 'locale check: ps_AF' native/build-s390x/unit.txt
       - name: Cross-check every synthetic CSV row with Python under QEMU
         run: python native/tools/crosscheck.py native/build-s390x --exact --emulator 'qemu-s390x -L /usr/s390x-linux-gnu'
+
+  native-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install C tools and test locales
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends cmake make gcc libc6-dev clang locales
+          sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8
+      - name: Processor
+        run: lscpu
+      - name: GCC build and tests
+        run: |
+          cmake -S native -B native/build -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
+          cmake --build native/build
+          (cd native/build && ctest --output-on-failure)
+          native/build/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json > native/build/unit.txt
+          cat native/build/unit.txt
+          grep -q 'locale check: de_DE' native/build/unit.txt
+          grep -q 'locale check: ps_AF' native/build/unit.txt
+          python native/tools/check_hardening.py native/build/kor-score
+      - name: GCC shared library build and tests
+        run: |
+          cmake -S native -B native/build-shared -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON -DBUILD_SHARED_LIBS=ON
+          cmake --build native/build-shared
+          (cd native/build-shared && ctest --output-on-failure)
+          python native/tools/check_hardening.py native/build-shared/libkor_score.so
+      - name: Clang build and tests
+        run: |
+          CC=clang cmake -S native -B native/build-clang -DCMAKE_BUILD_TYPE=Release -DKOR_WERROR=ON
+          cmake --build native/build-clang
+          (cd native/build-clang && ctest --output-on-failure)
+          native/build-clang/kor_tests --exact models/demo_model.json native/tests/golden_vectors.json models/reliability_policy.json
+          python native/tools/crosscheck.py native/build-clang --exact
+          python native/tools/check_hardening.py native/build-clang/kor-score
+      - name: Cross-check every synthetic CSV row with Python
+        run: python native/tools/crosscheck.py native/build --exact
+      - name: The hardening check fails a build without branch protection
+        run: |
+          cmake -S native -B native/build-unprotected -DCMAKE_BUILD_TYPE=Release -DKOR_HARDEN=OFF -DKOR_BUILD_TESTS=OFF -DCMAKE_C_FLAGS=-mbranch-protection=none
+          cmake --build native/build-unprotected --target kor-score
+          if python native/tools/check_hardening.py native/build-unprotected/kor-score 2> native/build-unprotected/hardening.txt; then exit 1; fi
+          cat native/build-unprotected/hardening.txt
+          grep -q 'BTI landing pads at the start of global functions, missing at' native/build-unprotected/hardening.txt
+          grep -q 'return address signing (PAC)' native/build-unprotected/hardening.txt
