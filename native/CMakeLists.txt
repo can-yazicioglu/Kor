@@ -229,6 +229,10 @@ if(KOR_BUILD_TESTS)
   add_test(NAME cli_verify_policy COMMAND kor-score --verify --policy ${KOR_POLICY} ${KOR_MODEL})
   add_test(NAME cli_verify_policy_output COMMAND kor-score --verify --policy ${KOR_POLICY} ${KOR_MODEL})
   set_tests_properties(cli_verify_policy_output PROPERTIES PASS_REGULAR_EXPRESSION "\"policy_version\":\"")
+  add_test(NAME cli_version COMMAND kor-score --version)
+  add_test(NAME cli_version_output COMMAND kor-score --version)
+  string(REPLACE "." "\\." KOR_VERSION_PATTERN "${PROJECT_VERSION}")
+  set_tests_properties(cli_version_output PROPERTIES PASS_REGULAR_EXPRESSION "^kor-score ${KOR_VERSION_PATTERN}\n$")
 
   # The C API example of README.md, built from the public header and kor_score alone.
   add_executable(kor_example tests/example.c)

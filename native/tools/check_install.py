@@ -14,11 +14,16 @@ configured with. It then checks:
   stages the files, and that its flags are plain paths into the install,
 - that tests/example.c builds against the installed copy with find_package(kor_score) and with
   pkg-config, and prints the expected result for one feature line, and that the header builds as
-  C++17 when a C++ compiler is found,
+  C++17 when a C++ compiler is found, in a program that checks that kor_version() and
+  kor_version_number() of the installed library give the header's version,
 - that the versions of the pkg-config file and the CMake package are KOR_VERSION_* of the header,
   and that the CMake package accepts a request for its own major and minor version and refuses
   one for another minor version,
-- that the installed kor-score accepts the committed model and policy,
+- for the shared library, that the Python ctypes version check in native/README.md loads it and
+  reads its version, accepts a stub library of another patch version and refuses stub libraries
+  of another major or minor version,
+- that the installed kor-score accepts the committed model and policy and that --version prints
+  the header's version,
 - that the installed kor-score and shared library pass tools/check_hardening.py.
 
 It also checks that include/kor/score.h marks every function it declares with KOR_API, that the
@@ -69,7 +74,11 @@ CXX_PROGRAM = """#include <cstdio>
 
 int main()
 {
-    return std::puts(kor_status_string(KOR_OK)) < 0 ? 1 : 0;
+    // The library that runs must report the version of the header that this program was built with.
+    if (kor_version_number() != KOR_VERSION_NUMBER) {
+        return 1;
+    }
+    return std::printf("%s %s\\n", kor_status_string(KOR_OK), kor_version()) < 0 ? 1 : 0;
 }
 """
 
@@ -131,6 +140,15 @@ def header_facts() -> tuple[str, set[str], set[str]]:
     return ".".join(parts), declared, marked
 
 
+def readme_ctypes_check() -> str | None:
+    """The Python block of the README's section on use from another project that checks the version."""
+    readme = README.read_text(encoding="utf-8")
+    section = readme.split("\n### Use from another project\n", 1)[-1].split("\n## ", 1)[0]
+    blocks = re.findall(r"```python\n(.*?)```", section, re.DOTALL)
+    blocks = [block for block in blocks if "kor_version_number" in block]
+    return blocks[0] if len(blocks) == 1 else None
+
+
 def readme_example_matches() -> bool:
     """Whether every C block of the README's C API section that defines score_one is in example.c."""
     readme = README.read_text(encoding="utf-8")
@@ -188,6 +206,59 @@ def static_visibility(checker: Checker, library: Path) -> dict[str, set[str]]:
         if len(fields) == 8 and fields[0].endswith(":") and fields[4] in ("GLOBAL", "WEAK") and fields[6] != "UND":
             seen.setdefault(fields[7], set()).add(fields[5])
     return seen
+
+
+def library_path_env(folder: Path) -> dict[str, str]:
+    """The environment with folder first on LD_LIBRARY_PATH. The folders already there stay after it,
+    because the Python interpreter itself may need them."""
+    kept = os.environ.get("LD_LIBRARY_PATH", "")
+    return dict(os.environ, LD_LIBRARY_PATH=str(folder) + (os.pathsep + kept if kept else ""))
+
+
+def check_ctypes(checker: Checker, version: str, libdir: Path, c_compiler: str | None) -> None:
+    """Run the ctypes version check of the README against the installed shared library, and against stub
+    libraries that report other versions, of which it must accept only another patch version."""
+    snippet = readme_ctypes_check()
+    if not checker.check(snippet is not None, "native/README.md has no single ctypes version check"):
+        return
+    script = checker.work / "ctypes_version.py"
+    script.write_text(f"{snippet}\nprint(kor.kor_version().decode(), kor.kor_version_number())\n", encoding="utf-8")
+    major, minor, patch = (int(part) for part in version.split("."))
+    output = checker.run([sys.executable, "-I", script], env=library_path_env(libdir),
+                         what="shared ctypes version check")
+    number = major * 10000 + minor * 100 + patch
+    checker.check(output == f"{version} {number}\n", f"shared: the ctypes version check printed {output!r}")
+    if c_compiler is None:
+        return
+    stubs = [(major, minor, patch + 1 if patch < 99 else patch - 1, True), (major, minor + 1, 0, False),
+             (major + 1, minor, 0, False)]
+    if minor > 0:
+        stubs.append((major, minor - 1, 0, False))
+    for stub_major, stub_minor, stub_patch, accept in stubs:
+        text = f"{stub_major}.{stub_minor}.{stub_patch}"
+        number = stub_major * 10000 + stub_minor * 100 + stub_patch
+        folder = checker.work / "ctypes-stubs" / text
+        folder.mkdir(parents=True)
+        source = folder / "stub.c"
+        source.write_text(
+            f'const char *kor_version(void) {{ return "{text}"; }}\n'
+            f"int kor_version_number(void) {{ return {number}; }}\n",
+            encoding="utf-8",
+        )
+        checker.run([*c_compiler.split(), "-shared", "-fPIC", source, "-o", folder / "libkor_score.so"],
+                    what=f"stub library {text}")
+        done = checker.attempt([sys.executable, "-I", script], env=library_path_env(folder),
+                               what=f"ctypes version check of {text}")
+        if accept:
+            passed = done.returncode == 0 and done.stdout == f"{text} {number}\n"
+        else:
+            last = (done.stderr.strip().splitlines() or [""])[-1]
+            passed = done.returncode != 0 and done.stdout == "" and last.startswith("RuntimeError")
+        checker.check(
+            passed,
+            f"shared: the ctypes version check {'refused' if accept else 'accepted'} a library of version {text}: "
+            f"exit {done.returncode}, {(done.stdout + done.stderr).strip()[-300:]!r}",
+        )
 
 
 def compiler(variable: str, default: str) -> str | None:
@@ -279,7 +350,7 @@ def check_kind(checker: Checker, kind: str, version: str, api: set[str]) -> None
     checker.check(cflags == [f"-I{prefix / includedir}"], f"{kind}: pkg-config --cflags gives {cflags}")
     expected_libs = [f"-L{prefix / libdir}", "-lkor_score"] + ([] if shared else ["-lm"])
     checker.check(libs == expected_libs, f"{kind}: pkg-config --libs gives {libs}")
-    run_env = dict(os.environ, LD_LIBRARY_PATH=str(prefix / libdir)) if shared else None
+    run_env = library_path_env(prefix / libdir) if shared else None
 
     c_compiler = compiler("CC", "cc")
     if checker.check(c_compiler is not None, "no C compiler found for the pkg-config program"):
@@ -334,12 +405,18 @@ def check_kind(checker: Checker, kind: str, version: str, api: set[str]) -> None
             what=f"{kind} C++ compile",
         )
         output = checker.run([built], env=run_env, what=f"{kind} C++ program")
-        checker.check(output == "ok\n", f"{kind}: the C++ program printed {output!r}")
+        checker.check(output == f"ok {version}\n", f"{kind}: the C++ program printed {output!r}")
+
+    if shared:
+        # The run-time check of the README, for a program that loads the library by another name.
+        check_ctypes(checker, version, prefix / libdir, c_compiler)
 
     tool = checker.run(
         [prefix / bindir / "kor-score", "--verify", "--policy", POLICY, MODEL], what=f"{kind} installed kor-score"
     )
     checker.check('"policy_version":"' in tool, f"{kind}: the installed kor-score did not report the policy")
+    shown = checker.run([prefix / bindir / "kor-score", "--version"], what=f"{kind} installed kor-score --version")
+    checker.check(shown == f"kor-score {version}\n", f"{kind}: the installed kor-score --version printed {shown!r}")
 
     hardened = [prefix / bindir / "kor-score"] + ([prefix / libdir / f"libkor_score.so.{version}"] if shared else [])
     done = checker.attempt([sys.executable, HARDENING, *hardened], what=f"{kind} check_hardening.py")

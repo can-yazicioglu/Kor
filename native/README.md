@@ -84,7 +84,23 @@ cc -std=c11 app.c $(pkg-config --cflags kor_score) -o app $(pkg-config --libs ko
 cc -std=c11 app.c $(pkg-config --cflags kor_score) -o app $(pkg-config --static --libs kor_score)
 ```
 
-The library is compiled with hidden symbol visibility, and only the 14 functions that `include/kor/score.h` marks with `KOR_API` are visible. A shared library exports nothing else, and a shared library that another project builds from the static one does not export the internal helpers, such as the JSON reader and SHA-256, either. The header also builds as C++17. The version is `KOR_VERSION_MAJOR`, `KOR_VERSION_MINOR` and `KOR_VERSION_PATCH` in that header, now 0.1.0, and the build reads it from there. While the major version is 0, a new minor version may change the binary interface, for example with a new member of `kor_result`. So the shared library's name carries the minor version too, and the CMake package satisfies a request only for the same major and minor version. `kor-score` and the unit tests always have the library code built in, because they also use internal functions such as the JSON writer. In a shared build they use the same compiled objects as the shared library, and the example and thread tests link the shared library itself.
+The library is compiled with hidden symbol visibility, and only the 16 functions that `include/kor/score.h` marks with `KOR_API` are visible. A shared library exports nothing else, and a shared library that another project builds from the static one does not export the internal helpers, such as the JSON reader and SHA-256, either. The header also builds as C++17. The version is `KOR_VERSION_MAJOR`, `KOR_VERSION_MINOR` and `KOR_VERSION_PATCH` in that header, now 0.1.0, and the build reads it from there. While the major version is 0, a new minor version may change the binary interface, for example with a new member of `kor_result`. So the shared library's name carries the minor version too, and the CMake package satisfies a request only for the same major and minor version. `kor-score` and the unit tests always have the library code built in, because they also use internal functions such as the JSON writer. In a shared build they use the same compiled objects as the shared library, and the example and thread tests link the shared library itself.
+
+The library also reports its version at run time. `kor_version()` gives it as text, such as `0.1.0`, and `kor_version_number()` as the number that `KOR_VERSION_NUMBER` gives for the header, `KOR_VERSION_MAJOR * 10000 + KOR_VERSION_MINOR * 100 + KOR_VERSION_PATCH`, which is 100 for 0.1.0. A program linked against the shared library gets the major and minor version it was built for, because the dynamic linker loads the library by its SONAME, `libkor_score.so.0.1`. A program that loads the library by another name at run time, such as `libkor_score.so` with `dlopen()` or Python's `ctypes`, gets whichever version that name leads to. Another minor version may lay out a structure such as `kor_result` differently, so such a program should check the version before it uses the API. With `ctypes`:
+
+```python
+import ctypes
+
+kor = ctypes.CDLL("libkor_score.so")
+kor.kor_version.argtypes = []
+kor.kor_version.restype = ctypes.c_char_p
+kor.kor_version_number.argtypes = []
+kor.kor_version_number.restype = ctypes.c_int
+if kor.kor_version_number() // 100 != 1:  # major version 0, minor version 1
+    raise RuntimeError(f"kor_score 0.1 is needed, but {kor.kor_version().decode()} was loaded")
+```
+
+A C program that loads the library with `dlopen()` makes the same check: it gets `kor_version_number()` with `dlsym()` and compares its result divided by 100 with `KOR_VERSION_NUMBER / 100`.
 
 ## Command line
 
@@ -93,6 +109,7 @@ native/build/kor-score models/demo_model.json < features.jsonl > results.jsonl
 native/build/kor-score --policy models/reliability_policy.json models/demo_model.json < features.jsonl > results.jsonl
 native/build/kor-score --verify models/demo_model.json
 native/build/kor-score --verify --policy models/reliability_policy.json models/demo_model.json
+native/build/kor-score --version
 ```
 
 Each input line is one JSON object with the eleven model features. Every input line produces exactly one output line, in order:
@@ -123,12 +140,14 @@ The tool refuses a policy that the Python runtime would refuse: one that breaks 
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Every line was scored or abstained, or `--verify` accepted the model and the policy. |
+| 0 | Every line was scored or abstained, `--verify` accepted the model and the policy, or `--help` or `--version` printed its text. |
 | 1 | The model or the policy could not be read or was refused, or reading the input or writing the output failed. |
 | 2 | Usage error. |
 | 3 | At least one line was not acceptable JSON. Each such line has an `"error"` result. |
 
 Lines may end in `\n` or `\r\n` and may hold up to 64 KiB before that ending. A longer line gets an error result.
+
+`--version` prints the version of `kor-score` and of the library built into it, such as `kor-score 0.1.0`, and `--help` or `-h` prints how to use the tool. Each must be the only argument. With other arguments it is a usage error, and it is never read as a file name.
 
 ### Speed
 
@@ -214,6 +233,7 @@ Load the policy against the loaded model, before the model is freed. Calibrate o
 | `kor_calibrate()` | Returns `KOR_OK` with the calibrated score and probability and the policy's action for a model probability, or `KOR_ABSTAIN` when the probability is outside 0 to 1 or the calibration has no finite result. |
 | `kor_policy_action()` | The policy's action for a calibrated score from 0 to 100, and `KOR_ACTION_REVIEW_UNSCORED` for any other score. |
 | `kor_feature_name()`, `kor_action_name()`, `kor_status_string()` | Names for features, actions and status codes. |
+| `kor_version()`, `kor_version_number()` | The version of the library that runs, as text such as `0.1.0` and as the number that `KOR_VERSION_NUMBER` gives for the header, as described under [use from another project](#use-from-another-project). |
 
 Functions that return a `kor_status` return `KOR_ERR_ARGUMENT` for a NULL pointer argument, and `kor_model_free(NULL)` and `kor_policy_free(NULL)` do nothing. The model and the policy are the only allocations that outlive a call. The zero value of `kor_action` is `KOR_ACTION_REVIEW_UNSCORED`, so a zeroed result never reads as `monitor`.
 
@@ -223,7 +243,7 @@ Functions that return a `kor_status` return `KOR_ERR_ARGUMENT` for a NULL pointe
 
 The stated tolerance is 1e-12 for the probability and the calibrated probability and, for each contribution, 1e-12 times the larger of 1 and the contribution's size. The risk score, the reasons, abstention, the model version, the calibrated score, the action and every accept or refuse decision must match exactly, with one allowance for the calibration cases that sit right at a step of the calibrated score: where the calibrated probability is not bit-identical to Python's, the unit tests accept a score one step away if it is the score that this probability rounds to. On x86-64 and under s390x emulation every result was bit-identical, so the largest measured difference is 0. On x86-64, Python's `math.exp()` and `math.log()` and the C `exp()` and `log()` come from the same C library. The emulated s390x programs use the s390x build of the same upstream glibc version, 2.39. Another C library may differ in the last bit, which the tolerance allows for, so the ctest tests apply the tolerance. CI holds its own builds to the measured result instead: `kor_tests --exact` and `crosscheck.py --exact` also require every probability, contribution and calibrated probability to be bit-identical to Python's, and the `native` and `native-s390x` jobs run both for the GCC, Clang and s390x builds.
 
-[`tools/crosscheck.py`](tools/crosscheck.py) runs all 20,000 rows of both synthetic CSV files through `kor-score` and compares every line with `predict_portable()`. It runs them again with `--policy`, once with the committed policy and once with a re-signed copy that has example thresholds (MFA from 5 and review from 20, chosen only so that every action occurs), and checks that each line is the line written without `--policy` plus the calibration and action that Python gives. It also checks 22 exit code cases, line handling including the 64 KiB limit, and 299,915 doubles from a fixed seed against `repr()`: random bit patterns, random values of many sizes, short decimals, small odd multiples of powers of two, values near the middle between two 15-digit decimals, and neighbours of powers of ten and of the smallest normal double.
+[`tools/crosscheck.py`](tools/crosscheck.py) runs all 20,000 rows of both synthetic CSV files through `kor-score` and compares every line with `predict_portable()`. It runs them again with `--policy`, once with the committed policy and once with a re-signed copy that has example thresholds (MFA from 5 and review from 20, chosen only so that every action occurs), and checks that each line is the line written without `--policy` plus the calibration and action that Python gives. It also checks 30 exit code cases, the output of `--version`, that every kind of output exits with code 1 when it cannot be written, line handling including the 64 KiB limit, and 299,915 doubles from a fixed seed against `repr()`: random bit patterns, random values of many sizes, short decimals, small odd multiples of powers of two, values near the middle between two 15-digit decimals, and neighbours of powers of ten and of the smallest normal double.
 
 The model loader applies the checks of `validate_artifact()` and also requires the declared score semantics, score rounding, explanation semantics and integrity purpose that `app/model-adapter.js` requires. It also refuses a `model_version` that contains a NUL character, which a C string cannot return, although Python accepts one. The digest is SHA-256 over Python's canonical JSON of the model without `artifact_integrity`. As the model file itself states, it detects accidental corruption and is not an authenticity signature.
 
@@ -263,7 +283,7 @@ cppcheck --enable=warning,style,performance,portability --error-exitcode=1 --std
 run-clang-tidy -p native/build -quiet
 ```
 
-The job runs the same two `--exact` commands and the hardening check for its Clang build. The `native-arm64` job runs the checks under [64-bit ARM check](#64-bit-arm-check) on an ARM64 processor. `tools/check_install.py` makes a static and a shared build, runs their ctest tests and installs each under a temporary prefix, away from the prefix it was configured with. It then builds `tests/example.c` against each installed copy with `find_package(kor_score)` and with pkg-config, and runs it. It also checks that the header marks every function it declares with `KOR_API`, the installed files, the shared library's name and exported functions, the hidden visibility of everything else in the static library, the prefix and flags of the pkg-config file, also under `DESTDIR`, the package versions, that the CMake package accepts a request only for its own major and minor version, the header as C++17 and the installed `kor-score`. The installed `kor-score` and shared library must also pass `tools/check_hardening.py`. Last, it builds `tests/example.c` in a project that adds `native/` with `add_subdirectory()`, checks that this adds none of kor's tests or install rules, and runs it on the three lines of the command line example. It needs `pkg-config`, and `readelf` and `nm` from GNU binutils. The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
+The job runs the same two `--exact` commands and the hardening check for its Clang build. The `native-arm64` job runs the checks under [64-bit ARM check](#64-bit-arm-check) on an ARM64 processor. `tools/check_install.py` makes a static and a shared build, runs their ctest tests and installs each under a temporary prefix, away from the prefix it was configured with. It then builds `tests/example.c` against each installed copy with `find_package(kor_score)` and with pkg-config, and runs it. It also checks that the header marks every function it declares with `KOR_API`, the installed files, the shared library's name and exported functions, the hidden visibility of everything else in the static library, the prefix and flags of the pkg-config file, also under `DESTDIR`, the package versions, that the CMake package accepts a request only for its own major and minor version, the header as C++17 in a program that checks the version the installed library reports, the `ctypes` version check under [use from another project](#use-from-another-project), which must accept the installed shared library and a stub library of another patch version and refuse stub libraries of other major and minor versions, and the installed `kor-score` and its `--version`. The installed `kor-score` and shared library must also pass `tools/check_hardening.py`. Last, it builds `tests/example.c` in a project that adds `native/` with `add_subdirectory()`, checks that this adds none of kor's tests or install rules, and runs it on the three lines of the command line example. It needs `pkg-config`, and `readelf` and `nm` from GNU binutils. The second cross-check runs `kor-score` under AddressSanitizer and UndefinedBehaviorSanitizer, with their exit code moved to 86 so that a report cannot pass for one of the tool's own exit codes. `run-clang-tidy` runs one clang-tidy process per file with the checks in [`.clang-tidy`](.clang-tidy). On Ubuntu, `sudo locale-gen de_DE.UTF-8 ps_AF.UTF-8` installs the locales for the locale test, which otherwise reports that it was skipped.
 
 The fuzz harnesses cover the four parsers of untrusted input: the JSON reader with its canonical writer, the model loader, the policy loader and the feature parser. `fuzz_model` and `fuzz_policy` re-sign each mutated file so that mutations reach the contract checks instead of stopping at the digest. `fuzz_policy` loads each policy against the committed model, so a mutated policy that keeps its binding is calibrated too. Each run below lasts 60 seconds:
 

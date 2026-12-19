@@ -23,11 +23,14 @@
 /*
  * Library version. While the major version is 0, a new minor version may
  * change the binary interface, so the shared library's file name carries
- * both numbers, as in libkor_score.so.0.1.
+ * both numbers, as in libkor_score.so.0.1. KOR_VERSION_NUMBER is the version
+ * as one number, 100 for 0.1.0, which kor_version_number() also gives for
+ * the library that runs.
  */
 #define KOR_VERSION_MAJOR 0
 #define KOR_VERSION_MINOR 1
 #define KOR_VERSION_PATCH 0
+#define KOR_VERSION_NUMBER (KOR_VERSION_MAJOR * 10000 + KOR_VERSION_MINOR * 100 + KOR_VERSION_PATCH)
 
 /*
  * Marks the functions of the public API. The library is compiled with hidden
@@ -226,6 +229,22 @@ KOR_API const char *kor_feature_name(kor_feature feature);
 
 /* A short English description of a status code. */
 KOR_API const char *kor_status_string(kor_status status);
+
+/*
+ * The version of the library that runs, as text such as "0.1.0", which the
+ * caller does not free. It is the version of the header the library was
+ * built with, and can differ from the version of the header a program was
+ * compiled with when the program loads the shared library at run time.
+ */
+KOR_API const char *kor_version(void);
+
+/*
+ * The same version as one number, as KOR_VERSION_NUMBER gives it for the
+ * header. The major and minor versions, which fix the binary interface, are
+ * those of the header when kor_version_number() / 100 equals
+ * KOR_VERSION_NUMBER / 100.
+ */
+KOR_API int kor_version_number(void);
 
 #ifdef __cplusplus
 }

@@ -12,8 +12,9 @@ thresholds, and each line must add the calibrated score of apply_calibration()
 (probability within 1e-12) and the action of policy_action() in
 src/models/calibrate_reliability.py to exactly the line written without
 --policy. The script also checks the documented exit codes and line handling,
-and compares kj_repr_double() with repr() on random doubles from kor_tests
---repr-dump.
+the version that --version prints, that every kind of output fails with exit
+code 1 when it cannot be written, and compares kj_repr_double() with repr() on
+random doubles from kor_tests --repr-dump.
 
     python native/tools/crosscheck.py BUILD_DIR
     python native/tools/crosscheck.py BUILD_DIR --exact
@@ -32,6 +33,7 @@ import copy
 import csv
 import json
 import math
+import re
 import shlex
 import struct
 import subprocess
@@ -46,6 +48,7 @@ from src.models.calibrate_reliability import apply_calibration, policy_action, s
 from src.models.core import FEATURES, predict_portable, validate_artifact  # noqa: E402
 from src.runtime.service import strict_json  # noqa: E402
 
+HEADER_PATH = Path(__file__).resolve().parents[1] / "include" / "kor" / "score.h"
 REPR_COUNT = 300000
 REPR_SEED = 20261128
 LINE_LIMIT = 64 * 1024
@@ -243,6 +246,16 @@ def changed_digit(text, key):
     return text[:digit] + changed + text[digit + 1:]
 
 
+def header_version():
+    """The version that include/kor/score.h defines, such as "0.1.0"."""
+    text = HEADER_PATH.read_text(encoding="utf-8")
+    parts = [re.search(rf"^#define KOR_VERSION_{part} ([0-9]+)$", text, re.MULTILINE)
+             for part in ("MAJOR", "MINOR", "PATCH")]
+    if None in parts:
+        raise SystemExit(f"{HEADER_PATH} does not define KOR_VERSION_MAJOR, KOR_VERSION_MINOR and KOR_VERSION_PATCH")
+    return ".".join(part.group(1) for part in parts)
+
+
 def compare_exit_codes(cli, failures):
     model_text = MODEL_PATH.read_bytes()
     policy = str(POLICY_PATH)
@@ -264,12 +277,20 @@ def compare_exit_codes(cli, failures):
             (["a", "b"], 2, b""),
             (["--verify"], 2, b""),
             (["--help"], 0, b"usage: kor-score"),
+            (["-h"], 0, b"usage: kor-score"),
+            (["--version"], 0, f"kor-score {header_version()}\n".encode()),
             ([str(Path(directory) / "missing.json")], 1, b""),
             ([str(corrupt)], 1, b""),
             (["--verify", str(corrupt)], 1, b""),
             (["--verify", model], 0, b'{"status":"valid","model_version":'),
             (["-x", model], 2, b""),
             (["--help", model], 2, b""),
+            (["--version", model], 2, b""),
+            (["--version", "--version"], 2, b""),
+            (["--verify", "--version"], 2, b""),
+            (["--verify", "--help"], 2, b""),
+            (["--policy", "--version", model], 2, b""),
+            (["--policy", policy, "-h"], 2, b""),
             (["--verify", "--verify", model], 2, b""),
             (["--policy", policy], 2, b""),
             (["--policy", policy, "--policy", policy, model], 2, b""),
@@ -287,6 +308,11 @@ def compare_exit_codes(cli, failures):
             shown = " ".join(Path(part).name if "/" in part else part for part in arguments)
             failures.check(result.returncode == code, f"kor-score {shown}: exit {result.returncode}, expected {code}")
             failures.check(result.stdout.startswith(prefix), f"kor-score {shown}: output {result.stdout[:80]!r}")
+        version = run([*cli, "--version"])
+        failures.check(
+            (version.stdout, version.stderr) == (f"kor-score {header_version()}\n".encode(), b""),
+            f"kor-score --version printed {version.stdout!r} and {version.stderr!r}",
+        )
         stderr = run([*cli, str(corrupt)]).stderr.decode()
         failures.check("artifact_integrity digest" in stderr, f"corrupt model message: {stderr!r}")
         stderr = run([*cli, "--policy", str(corrupt_policy), model]).stderr.decode()
@@ -294,6 +320,37 @@ def compare_exit_codes(cli, failures):
         stderr = run([*cli, "--policy", policy, str(marked)]).stderr.decode()
         failures.check(kor_status("policy_model") in stderr, f"policy for another model file message: {stderr!r}")
     print(f"exit codes: {len(cases)} cases")
+
+
+def compare_write_failures(cli, failures):
+    """Every kind of output exits with 1 and a message when standard output cannot be written."""
+    full = Path("/dev/full")
+    if not full.exists():
+        print("write failures: not checked, /dev/full is missing")
+        return
+    model = str(MODEL_PATH)
+    # The first line of the command line example in native/README.md, which scores.
+    line = (b'{"attempts_2m": 12, "attempts_1h": 40, "distinct_accounts_2m": 9, "failed_ratio_24h": 1, '
+            b'"hour_deviation": 11.5, "typical_weekday": 0, "geo_velocity_kmh": 4800.5, '
+            b'"network_familiarity": "unfamiliar", "asn_category": "vpn", "device_managed": 0, "device_new": 1}\n')
+    cases = [
+        (["--help"], b"", b"kor-score: cannot write to standard output\n"),
+        (["--version"], b"", b"kor-score: cannot write to standard output\n"),
+        (["--verify", model], b"", b"kor-score: cannot write the results\n"),
+        (["--verify", "--policy", str(POLICY_PATH), model], b"", b"kor-score: cannot write the results\n"),
+        ([model], line, b"kor-score: cannot write the results\n"),
+        (["--policy", str(POLICY_PATH), model], line * 1000, b"kor-score: cannot write the results\n"),
+    ]
+    with full.open("wb") as sink:
+        for arguments, stdin, message in cases:
+            result = subprocess.run([*cli, *arguments], input=stdin, stdout=sink, stderr=subprocess.PIPE,
+                                    check=False, timeout=600)
+            shown = " ".join(Path(part).name if "/" in part else part for part in arguments)
+            failures.check(
+                (result.returncode, result.stderr) == (1, message),
+                f"kor-score {shown} to a full device: exit {result.returncode}, message {result.stderr!r}",
+            )
+    print(f"write failures: {len(cases)} cases")
 
 
 def compare_repr(tests, failures):
@@ -330,6 +387,7 @@ def main():
             compare_policy_rows(cli, model, plain_lines, policy_path, failures, arguments.exact)
     compare_lines(cli, model, failures)
     compare_exit_codes(cli, failures)
+    compare_write_failures(cli, failures)
     compare_repr(tests, failures)
     for message in failures.messages[:20]:
         print("FAIL:", message)

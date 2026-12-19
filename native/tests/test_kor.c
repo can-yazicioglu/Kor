@@ -785,6 +785,21 @@ static void test_scoring(const kor_model *model, const kj_document *golden, cons
     }
 }
 
+/* The library reports the version of its header, as text and as one number. */
+static void test_version(void)
+{
+    char header[32];
+    const char *version = kor_version();
+    int written = snprintf(header, sizeof header, "%d.%d.%d", KOR_VERSION_MAJOR, KOR_VERSION_MINOR, KOR_VERSION_PATCH);
+    CHECK(written > 0 && (size_t)written < sizeof header, "header version text");
+    CHECK(version != NULL && strcmp(version, header) == 0, "kor_version() gives %s, the header %s",
+          version != NULL ? version : "NULL", header);
+    CHECK(kor_version_number() == KOR_VERSION_NUMBER, "kor_version_number() gives %d, KOR_VERSION_NUMBER %d",
+          kor_version_number(), KOR_VERSION_NUMBER);
+    CHECK(kor_version_number() == KOR_VERSION_MAJOR * 10000 + KOR_VERSION_MINOR * 100 + KOR_VERSION_PATCH,
+          "kor_version_number() gives %d for version %s", kor_version_number(), header);
+}
+
 static void test_api(const kor_model *model)
 {
     kor_features features;
@@ -1361,6 +1376,7 @@ int main(int argc, char **argv)
         free(policy_text);
         return 2;
     }
+    test_version();
     test_sha256(&golden);
     test_repr(&golden);
     test_json_reader();

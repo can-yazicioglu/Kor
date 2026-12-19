@@ -121,6 +121,25 @@ const char *kor_status_string(kor_status status)
     }
 }
 
+/* KOR_VERSION_NUMBER gives the minor and the patch version two decimal digits each. */
+#if KOR_VERSION_MAJOR < 0 || KOR_VERSION_MINOR < 0 || KOR_VERSION_MINOR > 99 || KOR_VERSION_PATCH < 0 || \
+    KOR_VERSION_PATCH > 99
+#error "KOR_VERSION_NUMBER needs a major version of at least 0 and minor and patch versions from 0 to 99"
+#endif
+
+#define VERSION_TEXT(number) #number
+#define VERSION_PART(part) VERSION_TEXT(part)
+
+const char *kor_version(void)
+{
+    return VERSION_PART(KOR_VERSION_MAJOR) "." VERSION_PART(KOR_VERSION_MINOR) "." VERSION_PART(KOR_VERSION_PATCH);
+}
+
+int kor_version_number(void)
+{
+    return KOR_VERSION_NUMBER;
+}
+
 /* An array of exactly `count` strings equal to `names`. */
 static int is_name_list(const kj_document *document, const kj_value *array, const char *const *names, size_t count)
 {

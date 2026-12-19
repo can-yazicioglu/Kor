@@ -3,6 +3,7 @@
  *
  *   kor-score [--policy POLICY.json] MODEL.json < features.jsonl > results.jsonl
  *   kor-score --verify [--policy POLICY.json] MODEL.json
+ *   kor-score --help | --version
  *
  * Every input line produces exactly one output line, in order. With
  * --policy, each scored or abstained line also holds the calibrated score
@@ -22,6 +23,7 @@
 static const char usage[] =
     "usage: kor-score [--policy POLICY.json] MODEL.json < features.jsonl\n"
     "       kor-score --verify [--policy POLICY.json] MODEL.json\n"
+    "       kor-score --help | --version\n"
     "\n"
     "Reads one JSON object of the 11 model features per line and writes one\n"
     "JSON result per line. Missing or out-of-contract features abstain.\n"
@@ -35,6 +37,25 @@ static int write_sink(void *context, const char *bytes, size_t length)
 static int put(const char *text)
 {
     return fputs(text, stdout) == EOF ? -1 : 0;
+}
+
+/* Options that kor-score accepts only as its single argument. */
+static int is_lone_option(const char *argument)
+{
+    return strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0 || strcmp(argument, "--version") == 0;
+}
+
+/*
+ * Ends the output of --help or --version. Returns the exit code: 0, or 1
+ * with a message when the text could not be written.
+ */
+static int finish_text(int failed)
+{
+    if (failed || fflush(stdout) != 0 || ferror(stdout)) {
+        (void)fputs("kor-score: cannot write to standard output\n", stderr);
+        return 1;
+    }
+    return 0;
 }
 
 static int put_number(double value)
@@ -277,13 +298,23 @@ int main(int argc, char **argv)
     kor_model *model = NULL;
     kor_policy *policy = NULL;
     kor_status status;
-    if (argc == 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0)) {
-        return fputs(usage, stdout) == EOF ? 1 : 0;
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        return finish_text(put("kor-score ") || put(kor_version()) || put("\n"));
+    }
+    if (argc == 2 && is_lone_option(argv[1])) {
+        return finish_text(put(usage));
     }
     /* The last argument is the model file. A lone argument may not look like an option. */
     if (argc < 2 || (argc == 2 && argv[1][0] == '-')) {
         (void)fputs(usage, stderr);
         return 2;
+    }
+    /* With other arguments, --help, -h and --version are a usage error, never a file name. */
+    for (i = 1; i < argc; i++) {
+        if (is_lone_option(argv[i])) {
+            (void)fputs(usage, stderr);
+            return 2;
+        }
     }
     for (i = 1; i < argc - 1; i++) {
         if (strcmp(argv[i], "--verify") == 0 && !verify) {
