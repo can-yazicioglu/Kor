@@ -97,6 +97,8 @@ pnpm --dir app test:browser
 python3 scripts/preflight.py
 ```
 
+Check out every tracked file with Git's line ending conversion turned on, both with `core.autocrlf=true`, the Git for Windows default, and with `core.eol=crlf`, and require the stored bytes, since release checksums, the policy's model binding and the frozen protocol compare exact bytes. Files added later must be stored with LF, except binary files and fuzzing inputs, which Git must never convert. The preflight must name files the same way on every system, report files that differ only by CRLF line endings and keep its general message when anything else differs too.
+
 The C scoring library in `native/` has its own parity, sanitizer, static-analysis, hardening and fuzzing checks, a run on 64-bit ARM hardware and a big-endian s390x run under QEMU emulation, listed in the [C library guide](../native/README.md).
 
 Use the project's configured Python environment for dependencies. Python discovery includes actual HTTP/TLS + DOM integration and focused runtime-hardening tests; regular JS tests isolate controller failures with stub responses. Playwright adds real Chromium desktop/mobile checks; screenshots are separately inspected. Provider-specific signatures/claims, actual MFA, deployment resilience, IBM Z execution and an untouched customer-local pilot remain to be tested after selecting the provider/environment. Passing the local suite does not certify production security or detection accuracy.

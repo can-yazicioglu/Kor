@@ -52,9 +52,11 @@ python3 app/serve.py --port 8001
 Open **[http://127.0.0.1:8001/company.html](http://127.0.0.1:8001/company.html)**. Keep the terminal running; stop with `Ctrl+C`. On Windows, use `py -3` if `python3` is unavailable. If port 8001 is occupied, choose another `--port` and open that port.
 
 <details>
-<summary><strong>Startup troubleshooting: wrong folder or occupied port</strong></summary>
+<summary><strong>Startup troubleshooting: wrong folder, occupied port or Windows line endings</strong></summary>
 
 `can't open file .../scripts/preflight.py` means the command was run outside the checkout. Run `cd ~/Kor` first, or use the actual path where you cloned the project.
+
+`Windows line endings (CRLF)` in a failed preflight means that release files have CRLF line endings, which Git for Windows writes by default when it checks files out. Kör checks the exact bytes of its files, so such a checkout would also show the demo without scores. Clone the repository again into a new folder: its `.gitattributes` keeps LF line endings in new clones.
 
 `Port 8001 is already in use` means another process already owns that port. If your Kör demo is already running there, open its browser address instead of starting it again. Otherwise, choose a free port, for example:
 
@@ -146,7 +148,7 @@ The password reference contains **12,526 entries from two pinned password-only d
 
 | Area | Current evidence and boundary |
 |---|---|
-| **Working software** | 204 Python tests, 16 HTTP/server tests, 111 JavaScript checks and 8 Chromium desktop/mobile cases recorded in the [security review](docs/security_review.md). The CI badge reports the current run. |
+| **Working software** | 212 Python tests, 16 HTTP/server tests, 111 JavaScript checks and 8 Chromium desktop/mobile cases recorded in the [security review](docs/security_review.md). The CI badge reports the current run. |
 | **Default model** | Complete-context scores are available, but no threshold met the predefined false-positive/recall targets. **Review is the current fallback, including normal logins.** |
 | **Tuning candidate** | Better synthetic ranking, but **0/108 and 0/115 scored suspicious-success sessions detected** in two final cohorts. **Release blocked; not the default model.** |
 | **Demo context safeguard** | Combined new device/network/unusual context triggers an illustrative rule. Its substantial benign VPN/travel overlap is measured; it is **disabled on trusted ingestion**. |

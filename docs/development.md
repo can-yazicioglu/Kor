@@ -47,6 +47,8 @@ If the Python reference changes, `python3 native/tools/make_golden.py` rewrites 
 
 `python scripts/preflight.py` compares 55 runtime files to the committed SHA-256 manifest, checks artifact readiness and ensures the blocked candidate is not activated. A checksum is not an authenticity signature.
 
+The manifest names files with forward slashes on every system. Its checksums, the reliability policy's binding to the model file and the frozen tuning protocol all cover exact bytes, so the repository's `.gitattributes` keeps LF line endings in every checkout, also where Git would write CRLF, as Git for Windows does by default with `core.autocrlf=true`. It also tells Git never to convert binary files or the fuzzing inputs in `native/fuzz/corpus`. When release files differ from the manifest only by CRLF line endings, as in a clone made before `.gitattributes` existed, the preflight says so, names one of them and asks for a new clone. `tests/test_release_files.py` checks out every tracked file with `core.autocrlf=true` and with `core.eol=crlf` and requires the stored bytes, and checks that Git stores files added later with LF, apart from those it never converts.
+
 After reviewing intentional runtime changes, maintainers may rebuild the manifest:
 
 ```bash

@@ -24,14 +24,50 @@ def files():
     return sorted(selected)
 
 
+class LineEndingError(ValueError):
+    """Release files match the manifest once their CRLF line endings become LF."""
+
+
+def release_name(path, root=ROOT):
+    # The manifest names files with / on every system. str() of a Windows path uses \.
+    return path.relative_to(root).as_posix()
+
+
 def manifest():
     return {'version':'els-release-manifest-v1','algorithm':'SHA-256',
             'purpose':'integrity_comparison_not_authenticity_or_attestation',
-            'files':{str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in files()}}
+            'files':{release_name(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in files()}}
+
+
+def crlf_files(checksums):
+    """Names of the release files that match their manifest checksum once each CRLF becomes LF."""
+    found=[]
+    for path in files():
+        body=path.read_bytes()
+        if b'\r\n' in body and checksums.get(release_name(path))==hashlib.sha256(body.replace(b'\r\n',b'\n')).hexdigest():
+            found.append(release_name(path))
+    return found
+
+
+def line_ending_error(found):
+    if len(found)==1:
+        text=f'The release file {found[0]} has Windows line endings (CRLF) instead of LF, so its checksum differs.'
+    else:
+        text=(f'{len(found)} release files, such as {found[0]}, have Windows line endings (CRLF) instead of LF, '
+              'so their checksums differ.')
+    return LineEndingError(text+' Git for Windows converts line endings like this on checkout by default. '
+                           'Clone the repository again: its .gitattributes keeps LF in new clones.')
 
 
 def verify():
-    if json.loads(MANIFEST.read_text()) != manifest():
+    recorded=json.loads(MANIFEST.read_text())
+    computed=manifest()
+    if recorded != computed:
+        listed=recorded.get('files') if isinstance(recorded,dict) else None
+        found=crlf_files(listed) if isinstance(listed,dict) else []
+        # Blame the line endings only when they explain every difference from the manifest.
+        if found and recorded=={**computed,'files':{**computed['files'],**{name:listed[name] for name in found}}}:
+            raise line_ending_error(found)
         raise ValueError('Release files differ from the checked manifest. Review the changes before rebuilding it.')
     from src.runtime.service import RuntimeService
     service=RuntimeService()
@@ -56,6 +92,8 @@ def main():
         if args.write_manifest:
             MANIFEST.write_text(json.dumps(manifest(),indent=2,sort_keys=True)+'\n')
         print(json.dumps(verify(),indent=2))
+    except LineEndingError as error:
+        parser.exit(1,f'Preflight failed: {error} No demo was published.\n')
     except (ValueError,OSError,TypeError,KeyError):
         parser.exit(1,'Preflight failed: required files, checksums or runtime readiness differ. No demo was published.\n')
 

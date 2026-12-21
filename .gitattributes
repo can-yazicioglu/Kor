@@ -1,0 +1,15 @@
+# Kor compares the exact bytes of many files with recorded SHA-256 digests:
+# scripts/preflight.py checks the release files against
+# outputs/release_manifest.json, the reliability policy names the digest of
+# models/demo_model.json, and the frozen experiments pin their source files.
+# Git for Windows converts LF to CRLF on checkout by default, which changed
+# those bytes, so every text file keeps LF in every checkout.
+* text=auto eol=lf
+
+# Git never converts these, whatever their bytes look like: binary files, and
+# the fuzzing inputs, which the C parsers read as raw bytes.
+*.gif binary
+*.gz binary
+*.joblib binary
+*.png binary
+native/fuzz/corpus/** -text
