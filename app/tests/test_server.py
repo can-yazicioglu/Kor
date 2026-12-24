@@ -6,6 +6,8 @@ import importlib.util
 import io
 import json
 import os
+import socket
+import socketserver
 import ssl
 import subprocess
 import sys
@@ -78,6 +80,56 @@ class DemoServerTests(unittest.TestCase):
         self.assertNotIn('Traceback', result.stderr)
         self.assertEqual(result.stdout, '')
         self.assertEqual(self.request('/company.html')[0], 200)
+
+    def test_ctrl_c_after_a_request_thread_gave_its_slot_back_stops_the_server(self):
+        # Ctrl+C can land in process_request() after the request's thread has answered and given
+        # its worker slot back. Releasing the slot again raised ValueError, which the accept loop
+        # passed to handle_error(), so the KeyboardInterrupt was lost and the demo kept running.
+        server = serve.DemoServer(('127.0.0.1', 0), serve.DemoHandler, max_workers=1)
+        start_request = socketserver.ThreadingMixIn.process_request
+        slot_kept = []
+
+        def start_then_interrupt(self, request, client_address):
+            start_request(self, request, client_address)
+            # Wait until the thread has answered and given its slot back. An exception other than
+            # KeyboardInterrupt would end up in the silent handle_error(), so only note a timeout.
+            if self._workers.acquire(timeout=5):
+                self._workers.release()
+            else:
+                slot_kept.append(True)
+            raise KeyboardInterrupt
+
+        try:
+            with socket.create_connection(server.server_address, timeout=5) as client:
+                client.sendall(f'GET /company.html HTTP/1.0\r\nHost: 127.0.0.1:{server.server_port}\r\n\r\n'.encode())
+                with mock.patch.object(socketserver.ThreadingMixIn, 'process_request', start_then_interrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        server.handle_request()
+            self.assertFalse(slot_kept, 'The request thread did not give its worker slot back within 5 seconds.')
+        finally:
+            server.server_close()
+
+    def test_request_whose_thread_did_not_start_gives_its_worker_slot_back(self):
+        # If the thread of a request cannot start, as when the system has no threads left, the
+        # server gives the slot back. Otherwise the next request would get 503 with one worker.
+        server = serve.DemoServer(('127.0.0.1', 0), serve.DemoHandler, max_workers=1)
+
+        def cannot_start(self, request, client_address):
+            raise RuntimeError("can't start new thread")
+
+        try:
+            with socket.create_connection(server.server_address, timeout=5):
+                with mock.patch.object(socketserver.ThreadingMixIn, 'process_request', cannot_start):
+                    server.handle_request()
+            with socket.create_connection(server.server_address, timeout=5) as client:
+                client.sendall(f'GET /company.html HTTP/1.0\r\nHost: 127.0.0.1:{server.server_port}\r\n\r\n'.encode())
+                server.handle_request()
+                reply = b''
+                while chunk := client.recv(65536):
+                    reply += chunk
+            self.assertRegex(reply[:20], rb'^HTTP/1\.[01] 200 ')
+        finally:
+            server.server_close()
 
     def test_tls_startup_failure_closes_bound_socket(self):
         context = mock.Mock()

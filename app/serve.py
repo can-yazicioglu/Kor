@@ -122,7 +122,11 @@ class DemoServer(ThreadingHTTPServer):
             return
         try:
             super().process_request(request, client_address)
-        except BaseException:
+        except Exception:
+            # The thread did not start, so it will not give its slot back. Ctrl+C can also land
+            # here after the thread has answered and given its slot back. Releasing again then
+            # raised ValueError, which the accept loop passes to handle_error() like a failed
+            # request, so the KeyboardInterrupt was lost and the demo kept running.
             self._workers.release()
             raise
 
