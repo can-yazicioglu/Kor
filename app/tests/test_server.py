@@ -6,12 +6,14 @@ import importlib.util
 import io
 import json
 import os
+import signal
 import socket
 import socketserver
 import ssl
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 import threading
 import unittest
@@ -81,6 +83,26 @@ class DemoServerTests(unittest.TestCase):
         self.assertEqual(result.stdout, '')
         self.assertEqual(self.request('/company.html')[0], 200)
 
+    def test_stopped_server_port_can_be_used_again_at_once(self):
+        server = serve.DemoServer(('127.0.0.1', 0), serve.DemoHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Read until the server closes the connection, so that its side closes first and waits
+            # out TIME_WAIT on its port. http.client can close first once it has read the body.
+            with socket.create_connection(('127.0.0.1', server.server_port), timeout=3) as client:
+                client.sendall(f'GET /company.html HTTP/1.0\r\nHost: 127.0.0.1:{server.server_port}\r\n\r\n'.encode())
+                reply = b''
+                while chunk := client.recv(65536):
+                    reply += chunk
+            self.assertRegex(reply[:20], rb'^HTTP/1\.[01] 200 ')
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        restarted = serve.DemoServer(('127.0.0.1', server.server_port), serve.DemoHandler)
+        restarted.server_close()
+
     def test_ctrl_c_after_a_request_thread_gave_its_slot_back_stops_the_server(self):
         # Ctrl+C can land in process_request() after the request's thread has answered and given
         # its worker slot back. Releasing the slot again raised ValueError, which the accept loop
@@ -130,6 +152,14 @@ class DemoServerTests(unittest.TestCase):
             self.assertRegex(reply[:20], rb'^HTTP/1\.[01] 200 ')
         finally:
             server.server_close()
+
+    def test_server_binds_without_a_reverse_name_lookup(self):
+        # HTTPServer.server_bind() asks socket.getfqdn() for a name, which took 35 seconds on a
+        # GitHub macOS runner before the demo could print its address.
+        with mock.patch('socket.getfqdn', side_effect=AssertionError('reverse name lookup')):
+            server = serve.DemoServer(('127.0.0.1', 0), serve.DemoHandler)
+        server.server_close()
+        self.assertEqual((server.server_name, server.server_port), server.server_address[:2])
 
     def test_tls_startup_failure_closes_bound_socket(self):
         context = mock.Mock()
@@ -254,11 +284,67 @@ class DemoServerTests(unittest.TestCase):
         for page in ['index.html', 'company.html']:
             with self.subTest(page=page):
                 parser = AssetParser()
-                parser.feed((APP / page).read_text())
+                parser.feed((APP / page).read_text(encoding='utf-8'))
                 self.assertEqual(len(parser.ids), len(set(parser.ids)))
                 for asset in parser.assets:
                     self.assertTrue(asset.startswith('./'))
                     self.assertIn('/' + asset[2:], serve.ASSETS)
+
+
+class QuickStartCommandTests(unittest.TestCase):
+    def run_quick_start(self, encoding):
+        """Run the Quick start command with its output in this encoding, load company.html and stop it.
+
+        Returns the port, the first line that the demo printed and a description of the run."""
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('SENTINEL_INGEST_SECRET', 'SENTINEL_REVIEW_SECRET')}
+        env['PYTHONIOENCODING'] = encoding
+        # A shell without job control starts background commands with SIGINT ignored, and the demo
+        # would inherit that. Ctrl+C is sent only when this process takes it.
+        ctrl_c = os.name == 'posix' and signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+        started = time.monotonic()
+        process = subprocess.Popen([sys.executable, str(APP / 'serve.py'), '--port', str(port)], cwd=APP.parent,
+                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding=encoding)
+        watchdog = threading.Timer(30, process.kill)
+        watchdog.start()
+        response = None
+        try:
+            address = process.stdout.readline()
+            printed = time.monotonic() - started
+            if address:
+                client = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                try:
+                    client.request('GET', '/company.html')
+                    reply = client.getresponse()
+                    response = reply.status, reply.getheader('Content-Type'), reply.read()
+                finally:
+                    client.close()
+        finally:
+            if process.poll() is None and ctrl_c:
+                process.send_signal(signal.SIGINT)
+            elif process.poll() is None:
+                process.terminate()  # On Windows, Ctrl+C would reach every process on the console.
+            try:
+                _, errors = process.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                _, errors = process.communicate()
+                errors += '\nThe demo did not stop within 15 seconds and was killed.'
+            watchdog.cancel()
+        detail = f'after {printed:.1f} seconds, exit code {process.returncode}, standard error:\n{errors}'
+        self.assertEqual(response, (200, 'text/html; charset=utf-8', (APP / 'company.html').read_bytes()), detail)
+        self.assertNotIn('Traceback', errors)
+        if ctrl_c:
+            self.assertEqual(process.returncode, 0, errors)
+        return port, address, detail
+
+    def test_quick_start_command_serves_the_company_demo(self):
+        # The README's Quick start: python3 app/serve.py --port 8001, then open company.html.
+        port, address, detail = self.run_quick_start('utf-8')
+        self.assertEqual(address, f'Kör · http://127.0.0.1:{port}/company.html\n', detail)
 
 
 if __name__ == '__main__':

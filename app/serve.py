@@ -11,6 +11,7 @@ import os
 import sys
 import threading
 import socket
+import socketserver
 import ssl
 from http.client import LineTooLong
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -87,6 +88,10 @@ def verify_model_artifact(body, max_bytes=MAX_MODEL_BYTES):
 
 class DemoServer(ThreadingHTTPServer):
     daemon_threads = True
+    # SO_REUSEADDR lets a restarted demo bind its port while the connections it closed wait
+    # out TIME_WAIT. On Windows it lets a second socket take a port that is in use, so a second
+    # demo would start on that port instead of reporting it. asyncio also sets it only on POSIX.
+    allow_reuse_address = os.name == 'posix'
 
     def __init__(self, *args, runtime=None, max_workers=16, request_deadline=8.0, tls_context=None, **kwargs):
         self.runtime = runtime if runtime is not None else RuntimeService(
@@ -110,6 +115,13 @@ class DemoServer(ThreadingHTTPServer):
         except BaseException:
             self.server_close()
             raise
+
+    def server_bind(self):
+        # HTTPServer.server_bind() also looks up a name for the address with socket.getfqdn(), a
+        # reverse lookup that can wait on DNS and whose answer only CGI handlers use. On a GitHub
+        # macOS runner it took 35 seconds, so the demo printed its address only after that wait.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, client_address):
         if not self._workers.acquire(blocking=False):
