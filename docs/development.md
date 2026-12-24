@@ -25,6 +25,14 @@ pnpm --dir app test:browser
 python scripts/preflight.py
 ```
 
+The demo itself needs only Python 3.10 or later and its standard library. To check that a change keeps it that way, run the tests that need no packages:
+
+```bash
+python scripts/stdlib_tests.py
+```
+
+It runs the 148 tests in `tests/` that need no packages and the 22 in `app/tests/`, which it finds as the `unittest discover` commands of CI do. Three of them skip without the app's Node packages. It blocks the packages of `requirements.txt` and `requirements-optional.txt`, so it picks the same tests whether they are installed or not, and it fails when a test module other than the six it lists as training tests needs them, when a listed one no longer does, or when the tests import another installed package. Tests that start their own Python process, such as the server's command line, use whatever that Python has installed, so the full check needs a Python without packages. The `quickstart` CI job runs this script and the preflight with no packages installed on Windows, macOS and Linux, with Python 3.10 and 3.14.
+
 Python coverage includes real ephemeral HTTP requests, signed ingestion, replay/tamper checks, retention, MFA, authorization, TLS 1.3 and model artifact integrity. JavaScript checks cover rendering and response contracts. Playwright exercises Chromium desktop/mobile sign-in, attack replay, receipt tampering, resource denial, reset, keyboard navigation and viewport overflow. Browser tests start isolated local servers on ports 18331 and 18332.
 
 The [GitHub Actions workflow](../.github/workflows/tests.yml) runs these suites with pinned action commits. Current recorded totals and residual risks are in the [security review](security_review.md). Passing tests are not a production security certification.

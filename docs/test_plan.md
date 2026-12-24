@@ -91,6 +91,7 @@ The datathon extension adds receipt tamper/cross-scope/stale/reset tests, memory
 ```bash
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s app/tests -p 'test_*.py' -v
+python3 scripts/stdlib_tests.py
 pnpm --dir app test
 pnpm --dir app exec playwright install --with-deps chromium
 pnpm --dir app test:browser
@@ -98,6 +99,8 @@ python3 scripts/preflight.py
 ```
 
 Check out every tracked file with Git's line ending conversion turned on, both with `core.autocrlf=true`, the Git for Windows default, and with `core.eol=crlf`, and require the stored bytes, since release checksums, the policy's model binding and the frozen protocol compare exact bytes. Files added later must be stored with LF, except binary files and fuzzing inputs, which Git must never convert. The preflight must name files the same way on every system, report files that differ only by CRLF line endings and keep its general message when anything else differs too.
+
+Run the preflight and `scripts/stdlib_tests.py` with no packages installed, on Windows, macOS and Linux and with Python 3.10, the oldest version the Quick start names, as the `quickstart` CI job does. A test that needs a package must be one of the training tests the script lists. A second demo on a port in use must be refused on every system, and a stopped demo must be able to start again on its port at once. Output to a pipe or a file in a code page without "ö", such as cp1251, must not stop the demo.
 
 The C scoring library in `native/` has its own parity, sanitizer, static-analysis, hardening and fuzzing checks, a run on 64-bit ARM hardware and a big-endian s390x run under QEMU emulation, listed in the [C library guide](../native/README.md).
 
