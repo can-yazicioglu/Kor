@@ -346,6 +346,11 @@ class QuickStartCommandTests(unittest.TestCase):
         port, address, detail = self.run_quick_start('utf-8')
         self.assertEqual(address, f'Kör · http://127.0.0.1:{port}/company.html\n', detail)
 
+    def test_quick_start_command_runs_when_its_output_cannot_show_the_name(self):
+        # On Windows, output to a pipe or a file uses the system's code page. cp1251 has no "ö".
+        port, address, detail = self.run_quick_start('cp1251')
+        self.assertEqual(address, f'K\\xf6r · http://127.0.0.1:{port}/company.html\n', detail)
+
 
 if __name__ == '__main__':
     unittest.main()

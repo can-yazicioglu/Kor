@@ -407,6 +407,10 @@ def main():
         parser.exit(1, 'Local port or TLS files unavailable. Check --port and configured file paths.\n')
     except ValueError:
         parser.exit(1, 'Invalid runtime configuration. Role keys must be distinct; --tuned-demo requires a qualified intact release.\n')
+    # On Windows, output to a pipe or a file uses the system's code page, and code pages such as
+    # cp1251 or cp932 have no "ö". Write such characters as escapes instead of stopping the demo.
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='backslashreplace')
     print(f'Kör · {server.scheme}://127.0.0.1:{args.port}/company.html', flush=True)
     print('Local demo: company credentials are checked transiently on this local server; CSV stays in your browser. Trusted adapters run in shadow mode. Stop with Ctrl+C.', flush=True)
     try:
