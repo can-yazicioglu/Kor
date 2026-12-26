@@ -114,6 +114,20 @@ def strict_json(body):
         raise APIError(400, 'Invalid JSON request.') from None
 
 
+FRACTIONAL_TIMESTAMP = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.([0-9]{1,6})Z')
+
+
+def pad_event_time(event):
+    """Write the fraction of event_ts_utc with six digits, which does not change the time.
+
+    The event contract allows one to six digits. The risk engine reads the time with
+    datetime.fromisoformat(), which takes only three or six before Python 3.11.
+    """
+    value = event.get('event_ts_utc')
+    match = FRACTIONAL_TIMESTAMP.fullmatch(value) if isinstance(value, str) else None
+    return {**event, 'event_ts_utc': f'{match[1]}.{match[2]:0<6}Z'} if match else event
+
+
 def sign_payload(secret, timestamp, nonce, body, path='/api/events'):
     return hmac.new(secret.encode(), b'v1\n' + path.encode() + b'\n' + timestamp.encode() + b'\n' + nonce.encode() + b'\n' + body,
                     hashlib.sha256).hexdigest()
@@ -510,7 +524,7 @@ class RuntimeService:
             try:
                 if operation == 'events':
                     self._capacity(1, kind='trusted')
-                    result = self.trusted.ingest(data)
+                    result = self.trusted.ingest(pad_event_time(data))
                 elif operation == 'review':
                     exact_keys(data, ['event_id','label'])
                     result = self.trusted.feedback(data['event_id'], data['label'])

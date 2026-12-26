@@ -23,7 +23,7 @@ import uuid
 
 from src.models.core import NUMERIC
 from src.runtime import adapter
-from src.runtime.service import APIError, CONTEXTS, RuntimeService, sign_payload, strict_json
+from src.runtime.service import APIError, CONTEXTS, RuntimeService, pad_event_time, sign_payload, strict_json
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('kor_hardening_server', ROOT/'app/serve.py')
@@ -234,6 +234,42 @@ class RuntimeHardeningTests(unittest.TestCase):
                 if trusted_thread.ident is not None:
                     trusted_thread.join(timeout=2)
         self.assertEqual(errors, [])
+
+    def test_event_times_take_one_to_six_fractional_digits(self):
+        # Before Python 3.11, datetime.fromisoformat() takes only three or six of them.
+        self.runtime.trusted.reset()
+        self.clock.value += 1
+        for digits in range(7):
+            with self.subTest(digits=digits):
+                event = self.event(event_ts_utc='2027-01-15T08:00:00'+('.'+'5'*digits if digits else '')+'Z')
+                body, _ = self.signed('events', event)
+                self.assertEqual(self.trusted('events', event)['result']['event_id'], event['event_id'])
+                stored = self.runtime.trusted._records[-1]['event']['_ts']
+                self.assertAlmostEqual(stored, 1800000000+int('5'*digits or 0)/10**digits, 6)
+
+                # The adapter accepts the event too, and sends exactly the bytes that it read.
+                stdin = io.TextIOWrapper(io.BytesIO(body), encoding='utf-8')
+                with patch.object(sys, 'argv', ['adapter']), patch.object(sys, 'stdin', stdin), \
+                     patch.dict(os.environ, {'SENTINEL_INGEST_SECRET': self.producer_key}), \
+                     patch.object(adapter.http.client, 'HTTPConnection') as connection, \
+                     redirect_stdout(io.StringIO()) as output:
+                    response = connection.return_value.getresponse.return_value
+                    response.status, response.read.return_value = 200, b'{"result": {}}'
+                    adapter.main()
+                self.assertEqual(connection.return_value.request.call_args.kwargs['body'], body)
+                self.assertEqual(json.loads(output.getvalue()), {'result': {}})
+
+    def test_padding_an_event_time_changes_no_other_value(self):
+        for value, expected in (('2027-01-15T08:00:00.5Z', '2027-01-15T08:00:00.500000Z'),
+                                ('2027-01-15T08:00:00.123456Z', '2027-01-15T08:00:00.123456Z')):
+            event = self.event(event_ts_utc=value)
+            self.assertEqual(pad_event_time(event), {**event, 'event_ts_utc': expected})
+            self.assertEqual(event['event_ts_utc'], value)
+        for value in ('2027-01-15T08:00:00Z', '2027-01-15T08:00:00.1234567Z', '2027-01-15T08:00:00.Z',
+                      '2027-01-15T08:00:00.5', '2027-01-15T08:00:00.\u0665Z', '2027-01-15T08:00:00.5Z\n', 5, None, ['.5Z']):
+            event = {'event_ts_utc': value}
+            self.assertIs(pad_event_time(event), event)
+        self.assertEqual(pad_event_time({}), {})
 
     def test_adapter_rejects_disallowed_fields_before_opening_a_socket(self):
         oversized = self.event()

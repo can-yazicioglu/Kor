@@ -14,7 +14,7 @@ import ssl
 import sys
 import time
 import uuid
-from src.runtime.service import MAX_BODY, sign_payload, strict_json
+from src.runtime.service import MAX_BODY, pad_event_time, sign_payload, strict_json
 from src.runtime.risk import validate_event
 
 
@@ -45,7 +45,7 @@ def main():
         if args.review:
             validate_review(value)
         elif not args.metrics:
-            validate_event(value)
+            validate_event(pad_event_time(value))
         timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
         path = '/api/metrics' if args.metrics else '/api/review' if args.review else '/api/events'
         headers = {'Content-Type':'application/json','X-Sentinel-Timestamp':timestamp,

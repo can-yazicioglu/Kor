@@ -21,6 +21,8 @@ engine.reset()
 
 `validate_event` returns an independent copy with canonical UUIDs and exactly the public event fields; it never adds internal timestamps or accepts extra sensitive fields. It checks structure without changing engine state. Ingestion independently validates structure, time, replay, capacity and session binding against the receiving server's clock/state. A sending adapter should call the public validator before opening a network connection.
 
+Before Python 3.11, `validate_event` and `RiskEngine` read an event time only without a fraction or with three or six fractional digits. The trusted route and the adapter call `pad_event_time` from `src/runtime/service.py` first, which fills the fraction up to six digits, so they take one to six digits on every Python version. Code that calls the engine directly on Python 3.10 has to do the same.
+
 ## Exact event fields
 
 Every field below is required. Extra fields are rejected before state mutation.
