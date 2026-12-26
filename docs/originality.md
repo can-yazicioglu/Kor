@@ -10,10 +10,11 @@ This is a scoped comparison with public product documentation, checked on 17 Oct
 |---|---|---|
 | Login risk followed by an MFA step | Auth0 Adaptive MFA evaluates new-device, impossible-travel and untrusted-IP signals before additional verification. | Established product pattern. |
 | Risk at user/sign-in level, unfamiliar properties and risk-based policies | Microsoft Entra ID Protection documents these detections and risk-based MFA/password-reset policies. | Established identity-security capability. |
+| Trying a policy on recorded events before relying on it | CrowdSec's replay mode runs past logs through its detection scenarios, and Elastic Security previews the alerts of a rule on past data. | Established practice. |
 | Logistic/boosted models, rolling counts and threshold selection | Standard statistical modeling and security engineering methods. | Implementation work, not algorithmic novelty. |
 | scrypt, HMAC-SHA-256, TLS and role checks | Established cryptography and access-control mechanisms. | Security controls, not invented primitives. |
 
-The first two comparisons are supported by [Auth0's Adaptive MFA documentation](https://auth0.com/docs/secure/multi-factor-authentication/adaptive-mfa) and [Microsoft's risk-detection documentation](https://learn.microsoft.com/en-us/entra/id-protection/concept-risk-detection-types). They demonstrate prior art for the broad product idea; they do not establish that Kör is more accurate or more private than either product as a whole.
+The first two comparisons are supported by [Auth0's Adaptive MFA documentation](https://auth0.com/docs/secure/multi-factor-authentication/adaptive-mfa) and [Microsoft's risk-detection documentation](https://learn.microsoft.com/en-us/entra/id-protection/concept-risk-detection-types). They demonstrate prior art for the broad product idea; they do not establish that Kör is more accurate or more private than either product as a whole. The replay comparison was checked on 26 December 2026 with the documentation of [CrowdSec's replay mode](https://docs.crowdsec.net/u/user_guides/replay_mode) and of [Elastic's rule preview](https://www.elastic.co/docs/solutions/security/detect-and-alert/validate-and-test-rules).
 
 ## The contribution demonstrated here
 

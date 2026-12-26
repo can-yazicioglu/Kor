@@ -41,6 +41,15 @@ Verify real-stream startup/119/120-second observation coverage and that future t
 
 These are bounded-prototype software checks, not production resilience certification or a load-tested deployment guarantee.
 
+## Offline replay
+
+- Compare every result of a recording with the live trusted route for the same events at the same times, refusals included. A shuffled recording must give the results of the sorted one, and events with the same time keep the order of their lines.
+- Count the events and sessions of the report a second time from the results and the recorded events, in recordings that reach every rule, every action and every reason for a review. Compare the score thresholds with `select_thresholds()` of the tuning study.
+- Refuse every kind of invalid line with a reason that repeats no submitted value, and keep the numbers of the lines right with blank lines, CRLF line endings, a byte order mark, lines over 16 KiB and no newline at the end. A recording that changes while it is read is an error.
+- Labels never reach the engine. The last label for an event counts, one suspicious event makes a session suspicious, and labels without a replayed event are counted and not dropped in silence.
+- The report must hold no event, account, session or source identifier. The replay must open no connection. The `--decisions` file must be new, readable only by its owner on Linux and macOS, and must not stay behind after an error or Ctrl+C, also when only the report cannot be written.
+- Test the exit codes, standard input from a file and a pipe, closed standard streams, output that cannot be written and output in a code page without "ö". The example files and the output in the [guide](replay.md) must be up to date.
+
 ## Model and evaluation controls
 
 Maintain the exact eleven-feature allowlist. Keep identity, timestamps, target/attack metadata, authentication outcomes and password flags outside the original model. Check baseline preservation, Python/JavaScript parity, policy checksum and exact model-file binding.

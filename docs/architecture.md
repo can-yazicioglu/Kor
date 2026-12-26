@@ -52,6 +52,8 @@ Additional descriptive signals distinguish failed and successful account breadth
 
 Events are globally nondecreasing in time. Any event timestamp ahead of the receiving server clock is rejected, even within the HMAC freshness allowance, without advancing the ordering watermark. A retained session UUID belongs to one account; cross-account reuse is rejected before risk state changes.
 
+The [offline replay](replay.md) runs a recording of trusted events through the same service object and `RiskEngine`, without a server, with the time of each event as the clock. `src/runtime/replay.py` checks every line against the event contract, puts the events in the order of their times and keeps only their positions in memory, unless the recording comes through a pipe. `src/runtime/replay_report.py` counts the results in one small record for each session, and compares them with review labels when the user gives some. Labels and scenario names never reach the engine. The replay opens no connection and changes no policy.
+
 ## Scores, quality and action
 
 The original portable logistic model still receives exactly its 11 allowlisted features. Identifiers, outcomes, labels and password evidence never enter that trained model. A separate calibration mapping was fitted using only a validation-account partition. Threshold selection used a different account partition; within-validation source/episode overlap is disclosed in the results.

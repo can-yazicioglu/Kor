@@ -17,6 +17,7 @@ from src.models.tune import (add_prior_features, audit_cohorts, binary_metrics, 
     make_protocol, matrix, promotion_gate, select_thresholds, verify_protocol, wilson, write_json)
 from src.models.tuned_runtime import digest, predict, seal, validate
 from src.models.tuning_features import columns, prior_features, vector, vector_names
+from src.runtime.replay_report import score_targets
 from src.runtime.risk import RiskEngine
 from test_runtime_risk import Clock, event, features
 
@@ -178,6 +179,24 @@ class TuningProtocolTests(unittest.TestCase):
         thresholds,_ = select_thresholds(sessions)
         self.assertTrue(all(v is not None for v in thresholds.values()))
         self.assertGreaterEqual(thresholds['review'],thresholds['mfa'])
+
+    def test_replay_picks_the_thresholds_of_this_study(self):
+        # src/runtime/replay_report.py repeats select_thresholds() without NumPy and pandas.
+        rng, outcomes = np.random.default_rng(26), set()
+        for _ in range(60):
+            labels = np.repeat([1,0],[rng.integers(1,300),rng.integers(1,3000)])
+            scores = np.where(labels==1,rng.normal(rng.choice([30,60,85]),25,len(labels)),rng.exponential(rng.choice([4,12]),len(labels)))
+            sessions = pd.DataFrame({'label':labels,'score':scores.clip(0,100).round()})
+            sessions.loc[rng.random(len(labels))<.2,'score'] = np.nan
+            expected,details = select_thresholds(sessions)
+            counts = [np.bincount(group.score.dropna().astype(int),minlength=101).tolist() for _,group in sessions.groupby('label')]
+            for action,target in score_targets(counts[1],counts[0]).items():
+                selected = target['selected']
+                self.assertEqual(selected and selected['score_threshold'],expected[action])
+                for name in ('confusion_matrix','recall','false_positive_rate','precision','recall_wilson95','fpr_wilson95') if selected else ():
+                    np.testing.assert_allclose(selected[name],details[action][name],atol=1e-15,err_msg=name)
+                outcomes.add((action,selected is not None))
+        self.assertEqual(len(outcomes),4,'The cases must include targets that are met and targets that are not.')
 
     def test_group_and_time_leakage_fail_before_fitting(self):
         a = frame(); b = a.copy()

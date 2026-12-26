@@ -32,6 +32,9 @@ MAX_ATTEMPTS = 500
 MAX_TOTAL_EVENTS = 5000
 MAX_DEMO_EVENTS = 1000
 MAX_TRUSTED_EVENTS = 4000
+# Request limit of each trusted role: a burst, then a steady rate per second.
+TRUSTED_BURST = 100
+TRUSTED_RATE = 10
 MAX_BODY = 16 * 1024
 MAX_LOGIN_DELAY = 60
 # Nesting limit for JSON requests and responses and for the model, policy and tuned demo files,
@@ -514,7 +517,7 @@ class RuntimeService:
                     not hmac.compare_digest(sign_payload(key,timestamp,nonce,body,path='/api/'+operation),signature)):
                 self.limiter.take('invalid_auth', 100, 10)
                 raise APIError(401, 'Event authentication failed.')
-            self.limiter.take('trusted_events' if operation == 'events' else 'trusted_review', 100, 10)
+            self.limiter.take('trusted_events' if operation == 'events' else 'trusted_review', TRUSTED_BURST, TRUSTED_RATE)
             self.cleanup()
             if nonce in self.nonces:
                 raise APIError(409, 'Duplicate signed request.')

@@ -31,11 +31,20 @@ The demo itself needs only Python 3.10 or later and its standard library. To che
 python scripts/stdlib_tests.py
 ```
 
-It runs the 148 tests in `tests/` that need no packages and the 22 in `app/tests/`, which it finds as the `unittest discover` commands of CI do. Three of them skip without the app's Node packages. It blocks the packages of `requirements.txt` and `requirements-optional.txt`, so it picks the same tests whether they are installed or not, and it fails when a test module other than the six it lists as training tests needs them, when a listed one no longer does, or when the tests import another installed package. Tests that start their own Python process, such as the server's command line, use whatever that Python has installed, so the full check needs a Python without packages. The `quickstart` CI job runs this script and the preflight with no packages installed on Windows, macOS and Linux, with Python 3.10 and 3.14.
+It runs the 186 tests in `tests/` that need no packages and the 22 in `app/tests/`, which it finds as the `unittest discover` commands of CI do. Three of them skip without the app's Node packages. It blocks the packages of `requirements.txt` and `requirements-optional.txt`, so it picks the same tests whether they are installed or not, and it fails when a test module other than the six it lists as training tests needs them, when a listed one no longer does, or when the tests import another installed package. Tests that start their own Python process, such as the server's command line, use whatever that Python has installed, so the full check needs a Python without packages. The `quickstart` CI job runs this script and the preflight with no packages installed on Windows, macOS and Linux, with Python 3.10 and 3.14.
 
 Python coverage includes real ephemeral HTTP requests, signed ingestion, replay/tamper checks, retention, MFA, authorization, TLS 1.3 and model artifact integrity. JavaScript checks cover rendering and response contracts. Playwright exercises Chromium desktop/mobile sign-in, attack replay, receipt tampering, resource denial, reset, keyboard navigation and viewport overflow. Browser tests start isolated local servers on ports 18331 and 18332.
 
 The [GitHub Actions workflow](../.github/workflows/tests.yml) runs these suites with pinned action commits. Current recorded totals and residual risks are in the [security review](security_review.md). Passing tests are not a production security certification.
+
+## Replay example
+
+The [replay guide](replay.md) shows the report of the example recording in `docs/examples/`. Tests check that the script below still writes that recording and that the guide shows its real report. After a change to the script, the engine or the report, run both commands and copy the report into the guide:
+
+```bash
+python scripts/make_replay_example.py
+python -m src.runtime.replay docs/examples/replay-events.jsonl --labels docs/examples/replay-labels.jsonl
+```
 
 ## C scoring library
 
@@ -53,7 +62,7 @@ If the Python reference changes, `python3 native/tools/make_golden.py` rewrites 
 
 ## Release-file verification
 
-`python scripts/preflight.py` compares 55 runtime files to the committed SHA-256 manifest, checks artifact readiness and ensures the blocked candidate is not activated. A checksum is not an authenticity signature.
+`python scripts/preflight.py` compares 57 runtime files to the committed SHA-256 manifest, checks artifact readiness and ensures the blocked candidate is not activated. A checksum is not an authenticity signature.
 
 The manifest names files with forward slashes on every system. Its checksums, the reliability policy's binding to the model file and the frozen tuning protocol all cover exact bytes, so the repository's `.gitattributes` keeps LF line endings in every checkout, also where Git would write CRLF, as Git for Windows does by default with `core.autocrlf=true`. It also tells Git never to convert binary files or the fuzzing inputs in `native/fuzz/corpus`. When release files differ from the manifest only by CRLF line endings, as in a clone made before `.gitattributes` existed, the preflight says so, names one of them and asks for a new clone. `tests/test_release_files.py` checks out every tracked file with `core.autocrlf=true` and with `core.eol=crlf` and requires the stored bytes, and checks that Git stores files added later with LF, apart from those it never converts.
 
