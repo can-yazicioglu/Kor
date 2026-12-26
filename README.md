@@ -111,6 +111,7 @@ Use invented values only. The published MFA code illustrates a flow; it is **not
 | **Bounded work** | Request deadlines, worker/body/event limits, four password-check slots and exponential retry delays. |
 | **Evidence workbench** | Compare 30/60/120-second rule evidence and changes within one account/session without extending retention. |
 | **Provider boundary** | Signed, replay-protected events with separate producer/reviewer keys; recommendations only, in shadow mode. |
+| **Offline replay** | Run a recording of sign-in events through the live engine without a server and see how many it would flag, by rule and by context. With review labels, also the missed attacks and the false alarms of each scenario. [Replay guide](docs/replay.md) |
 | **Responsible release** | Frozen synthetic evaluations, attack-specific audit and a loader that refuses the blocked candidate. |
 | **Portable C scoring** | A C11 library and `kor-score` command line tool that reproduce the default model's scores, reasons and abstentions from its model file, and, with the reliability policy, the calibrated score that the app shows and the policy's action for that score. It installs as a static or shared library with pkg-config and CMake package files, and its GCC and Clang builds on Linux add stack protection, fortified libc calls and full RELRO by default. [C library guide](native/README.md) |
 
@@ -148,10 +149,11 @@ The password reference contains **12,526 entries from two pinned password-only d
 
 | Area | Current evidence and boundary |
 |---|---|
-| **Working software** | 212 Python tests, 22 HTTP/server tests, 111 JavaScript checks and 8 Chromium desktop/mobile cases recorded in the [security review](docs/security_review.md). The preflight and the 170 Python tests that need only the standard library also run with no packages installed on Windows, macOS and Linux, with Python 3.10 and 3.14. The CI badge reports the current run. |
+| **Working software** | 251 Python tests, 22 HTTP/server tests, 111 JavaScript checks and 8 Chromium desktop/mobile cases recorded in the [security review](docs/security_review.md). The preflight and the 208 Python tests that need only the standard library also run with no packages installed on Windows, macOS and Linux, with Python 3.10 and 3.14. The CI badge reports the current run. |
 | **Default model** | Complete-context scores are available, but no threshold met the predefined false-positive/recall targets. **Review is the current fallback, including normal logins.** |
 | **Tuning candidate** | Better synthetic ranking, but **0/108 and 0/115 scored suspicious-success sessions detected** in two final cohorts. **Release blocked; not the default model.** |
 | **Demo context safeguard** | Combined new device/network/unusual context triggers an illustrative rule. Its substantial benign VPN/travel overlap is measured; it is **disabled on trusted ingestion**. |
+| **Offline replay** | In the tests, every result for the example recording and for random events equals the result of the live service. Only invented and synthetic events have been replayed, no real sign-ins. |
 | **Portable C scoring** | Matches Python bit for bit on all 20,000 synthetic CSV rows and the golden vectors, for model scores and calibrated scores alike, with GCC 13 and Clang 18 on x86-64 and 64-bit ARM Linux, and with GCC 13 for the big-endian s390x target under QEMU user-mode emulation. It accepts and refuses the same 82 edited reliability policies as the Python runtime, apart from one documented stricter case. The stated tolerance is 1e-12. It has not been run on IBM Z hardware. |
 | **Production and IBM Z** | No customer pilot, real IdP, IBM Z hardware execution, Secure Execution attestation or quantum-safe integration has been verified. |
 
@@ -172,11 +174,12 @@ That is an engineering and product contribution, **not a claim of a new ML algor
 | [Company demo walkthrough](docs/company_demo.md) | [Identity-provider integration](docs/runtime_integration.md) |
 | [Evidence workbench](docs/evidence_workbench.md) | [Model experiments and blocked release](docs/model_tuning.md) |
 | [Originality assessment](docs/originality.md) | [Test plan and security review](docs/test_plan.md) |
+| [Replay recorded events](docs/replay.md) | [Event contract](docs/event_contract.md) |
 | [Development and reproduction](docs/development.md) | [Responsible security reporting](SECURITY.md) |
 
 ```text
 app/           Vela portal, evidence workbench, local HTTP server
-src/runtime/   Ephemeral state, risk policy, verified event ingestion
+src/runtime/   Ephemeral state, risk policy, verified event ingestion, offline replay
 src/models/    Model evaluation, calibration and release checks
 models/        Runtime artifacts and blocked-candidate decision
 data/          Synthetic CSVs and public password-reference artifact
