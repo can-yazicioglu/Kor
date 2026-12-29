@@ -20,7 +20,7 @@ import uuid
 from src.models.core import FEATURES, validate_artifact
 from src.models.calibrate_reliability import validate_policy
 from src.security.password_check import PasswordChecker
-from src.runtime.risk import RiskEngine
+from src.runtime.indexed_risk import IndexedRiskEngine
 from src.runtime.context_guard import GuardedRiskEngine
 from src.security.demo_auth import verify_demo_password
 from src.security.receipts import DecisionReceipt
@@ -222,7 +222,7 @@ class RuntimeService:
         # The context guard is a demonstrator hypothesis, with substantial
         # benign overlap in consumed synthetic cohorts. Do not enable it on
         # the customer-facing shadow stream without a separate release study.
-        self.trusted = RiskEngine(self.model, self.policy, now=now, event_mode='trusted_idp')
+        self.trusted = IndexedRiskEngine(self.model, self.policy, now=now, event_mode='trusted_idp')
         self.demos = {}
         self.nonces = {}
 
@@ -233,7 +233,7 @@ class RuntimeService:
             removed['engine'].reset()
             removed['receipt'].clear()
         self.nonces = {nonce: deadline for nonce, deadline in self.nonces.items() if deadline > now}
-        self.trusted.snapshot()  # Runtime expires old events and reviewed labels.
+        self.trusted.expire()
 
     def readiness(self):
         # Engine validates artifact binding and calibration before declaring readiness.
@@ -349,7 +349,7 @@ class RuntimeService:
 
     def _capacity(self, added, kind='demo'):
         demo_total = sum(len(demo['events']) for demo in self.demos.values())
-        trusted_total = self.trusted.snapshot()['retained_events']
+        trusted_total = self.trusted.expire()
         total = demo_total + trusted_total
         channel_full = demo_total + added > MAX_DEMO_EVENTS if kind == 'demo' else trusted_total + added > MAX_TRUSTED_EVENTS
         if total + added > MAX_TOTAL_EVENTS or channel_full:

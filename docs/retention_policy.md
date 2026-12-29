@@ -7,7 +7,7 @@ This policy distinguishes synthetic development files, historical CSV memory, cu
 | Historical imported CSV and derived cards | Selected 5/10/15 minutes in browser memory | Expiry checks, reset, page departure; suspended tabs recheck on return |
 | Demo username/password/MFA code | Transient request/verification only | Form cleared immediately; server does not store/log raw values or event-password hashes |
 | Demo handle, derived context/events/results | Hard five-minute demo lifetime; 500 events per demo; 32 demos | Synchronous expiry on access, explicit reset and server cleanup |
-| Trusted events, result/peak and human-review labels | Rolling five minutes | Ingest/snapshot/feedback expiry and server cleanup |
+| Trusted events with the index of their IDs and tokens, result/peak and human-review labels | Rolling five minutes | Ingest/snapshot/feedback expiry and server cleanup |
 | Successful signed-request nonces | 120 seconds; at most 10,000 | Server cleanup; new requests rejected at capacity |
 | All retained events across demos and trusted stream | At most 5,000; separate 1,000 demo / 4,000 trusted budgets | New work rejected at capacity; no silent event dropping to undercount attacks |
 | MFA challenge binding | One random challenge ID per pending sign-in; at most 120 seconds and five failed checks | Replaced by the next valid login/simulation, consumed on success/exhaustion, reset or expiry |

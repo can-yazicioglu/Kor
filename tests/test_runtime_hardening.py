@@ -119,6 +119,7 @@ class RuntimeHardeningTests(unittest.TestCase):
     def test_numbers_too_large_for_a_float_are_contract_errors(self):
         # JSON integers have no size limit, but a float stops near 1.8e308. Converting a larger
         # feature raised OverflowError, which the server answered with its 503 outage response.
+        self.trusted('events', self.event())
         for name in NUMERIC:
             for value in (10**400, -10**400):
                 event = self.event()
@@ -138,7 +139,7 @@ class RuntimeHardeningTests(unittest.TestCase):
                                  {'error': 'Event or review violates the trusted contract.'})
             finally:
                 client.close()
-        self.assertEqual(self.runtime.trusted.snapshot()['retained_events'], 0)
+        self.assertEqual(self.runtime.trusted.snapshot()['retained_events'], 1)
         self.assertEqual(self.trusted('events', self.event())['mode'], 'shadow_only')
 
     def test_json_nested_too_deeply_is_rejected_before_processing(self):
@@ -287,6 +288,29 @@ class RuntimeHardeningTests(unittest.TestCase):
                 self.clock.value = now
                 token = self.demo('start')['demo_token']
                 self.assertEqual(self.demo('simulate', demo_token=token, kind='brute', context='familiar')['total'], 20)
+
+    def test_the_trusted_stream_is_counted_without_a_summary(self):
+        for _ in range(3):
+            self.trusted('events', self.event())
+        with patch.object(self.runtime.trusted, 'snapshot', side_effect=AssertionError('A summary reads all events.')):
+            self.trusted('events', self.event())
+            token = self.demo('start')['demo_token']
+            self.demo('simulate', demo_token=token, kind='spray', context='familiar')
+            self.runtime.cleanup()
+            with patch('src.runtime.service.MAX_TRUSTED_EVENTS', 4):
+                self.assert_api_error(429, lambda: self.trusted('events', self.event()))
+        self.assertEqual(self.trusted('metrics', {}, self.reviewer_key)['result']['retained_events'], 4)
+
+    def test_cleanup_drops_expired_trusted_events(self):
+        # An idle server gets no request that would drop them.
+        self.trusted('events', self.event())
+        self.clock.value += 299
+        self.trusted('events', self.event())
+        self.runtime.cleanup()
+        self.assertEqual(len(self.runtime.trusted._records), 2)
+        self.clock.value += 1
+        self.runtime.cleanup()
+        self.assertEqual(len(self.runtime.trusted._records), 1)
 
     def test_adapter_rejects_disallowed_fields_before_opening_a_socket(self):
         oversized = self.event()

@@ -236,7 +236,7 @@ def replay(events, labels=None, decisions=None, progress=lambda text: None, **ar
             limiter.take('trusted_events', TRUSTED_BURST, TRUSTED_RATE)
         except APIError:
             over_request_limit += 1
-        if len(engine._retained(clock)) >= MAX_TRUSTED_EVENTS:
+        if engine.expire() >= MAX_TRUSTED_EVENTS:
             refuse(number, f'The live stream holds at most {MAX_TRUSTED_EVENTS:,} events of the last five minutes.')
             continue
         try:

@@ -37,6 +37,7 @@ Verify real-stream startup/119/120-second observation coverage and that future t
 - Test global channel and per-demo token buckets, bounded refill, and simulation batch costs. Resetting a demo must not reset process-level budgets; demo requests must not spend the trusted-ingestion bucket. Bound replay caches and retained state.
 - Keep password-reference checking outside the shared ingestion lock. A deliberately delayed check must not block trusted ingestion; reset/expiry during the check must prevent a stale result from restoring deleted state or granting access.
 - Enforce 16 HTTP workers, an eight-second absolute connection deadline, a 16 KiB total header budget and a separate 16 KiB body cap. Test trickled headers/bodies and excess connections; an idle timeout alone is insufficient.
+- Run the tests of `tests/test_runtime_risk.py` with `IndexedRiskEngine` too, and compare it with `RiskEngine` in random streams with refused events, reviews, resets, expiry and a clock that goes back. Results, errors, summaries and retained events must be the same. An event must read only a few records of a large store, and an expired event must leave nothing in the index.
 - The time of a demo event must never be later than the clock, also when the engine then reads the same time from the clock again.
 - Reject duplicate security-sensitive headers, ambiguous transfer framing, bodies on GET/HEAD and non-origin request targets before dispatch. Errors must not expose request bodies, client addresses, credentials or traceback details.
 
