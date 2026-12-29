@@ -9,6 +9,7 @@ import http.client
 import importlib.util
 import io
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -23,7 +24,8 @@ import uuid
 
 from src.models.core import NUMERIC
 from src.runtime import adapter
-from src.runtime.service import APIError, CONTEXTS, RuntimeService, pad_event_time, sign_payload, strict_json
+from src.runtime.service import (APIError, CONTEXTS, RuntimeService, demo_event_time, pad_event_time, sign_payload,
+                                 strict_json)
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('kor_hardening_server', ROOT/'app/serve.py')
@@ -270,6 +272,21 @@ class RuntimeHardeningTests(unittest.TestCase):
             event = {'event_ts_utc': value}
             self.assertIs(pad_event_time(event), event)
         self.assertEqual(pad_event_time({}), {})
+
+    def test_a_demo_event_is_never_later_than_the_clock(self):
+        # The nearest microsecond of the second, the fourth and the last time is later than the time itself. The
+        # engine refused the second and the fourth as future events when the clock still showed the same time.
+        for now, expected in ((1800000000., '2027-01-15T08:00:00.000Z'),
+                              (math.nextafter(1800000000., 0), '2027-01-15T07:59:59.999Z'),
+                              (1800000000.242, '2027-01-15T08:00:00.242Z'),
+                              (math.nextafter(1800000000.242, 0), '2027-01-15T08:00:00.241Z'),
+                              (1800000000.2429, '2027-01-15T08:00:00.242Z'),
+                              (1800000000.2420007, '2027-01-15T08:00:00.242Z')):
+            with self.subTest(now=now):
+                self.assertEqual(demo_event_time(now), expected)
+                self.clock.value = now
+                token = self.demo('start')['demo_token']
+                self.assertEqual(self.demo('simulate', demo_token=token, kind='brute', context='familiar')['total'], 20)
 
     def test_adapter_rejects_disallowed_fields_before_opening_a_socket(self):
         oversized = self.event()

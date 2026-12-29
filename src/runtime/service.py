@@ -5,7 +5,7 @@ no browser-supplied outcome is accepted on the trusted ingestion channel.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -129,6 +129,19 @@ def pad_event_time(event):
     value = event.get('event_ts_utc')
     match = FRACTIONAL_TIMESTAMP.fullmatch(value) if isinstance(value, str) else None
     return {**event, 'event_ts_utc': f'{match[1]}.{match[2]:0<6}Z'} if match else event
+
+
+def demo_event_time(now):
+    """The time of a demo event, in whole milliseconds and never later than the clock.
+
+    The risk engine refuses an event from the future. datetime.fromtimestamp() rounds to the nearest
+    microsecond, so its time can be a little later than now, and a clock that moves in steps, such as
+    time.time() on Windows before Python 3.13, can still show now when the engine reads it.
+    """
+    moment = datetime.fromtimestamp(now, timezone.utc)
+    if moment.timestamp() > now:
+        moment -= timedelta(microseconds=1)
+    return moment.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
 
 
 def sign_payload(secret, timestamp, nonce, body, path='/api/events'):
@@ -317,7 +330,7 @@ class RuntimeService:
                         failed_ratio_24h=(2+sum(e['event_type']=='login_failure' for e in prior))/(19+len(prior)))
         if context == 'cold_start':
             features['attempts_1h'] = features['failed_ratio_24h'] = None
-        event = {'event_id': str(uuid.uuid4()), 'event_ts_utc': datetime.fromtimestamp(now, timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z'),
+        event = {'event_id': str(uuid.uuid4()), 'event_ts_utc': demo_event_time(now),
             'account_token': account_token, 'session_token': session[0], 'source_token': source_entry[0],
             'event_type': outcome, 'auth_method': method, 'features': features,
             'password_in_blocklist': assessment['password_in_blocklist'] if method == 'password' else None,
