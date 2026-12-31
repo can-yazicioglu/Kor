@@ -308,14 +308,14 @@ def progress_line():
             print(f'\r{" "*width}\r', end='', file=sys.stderr, flush=True)
 
 
-def print_report(text):
+def print_now(text, file=None):
+    """Print to standard output, or to another standard stream, and do not keep the text when that fails."""
+    file = file or sys.stdout
     try:
-        print(text, flush=True)
-    except BaseException as error:
+        print(text, file=file, flush=True)
+    except BaseException:
         # At exit, Python writes the rest of the text again, which would fail or wait again.
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        if isinstance(error, OSError):
-            raise ReplayError(f'Cannot write the report: {error}') from None
+        os.dup2(os.open(os.devnull, os.O_WRONLY), file.fileno())
         raise
 
 
@@ -350,7 +350,10 @@ def main():
                 report = replay(events, labels, decisions, progress)
             if decisions:
                 decisions.flush()  # so that a full disk is an error before the report is printed
-            print_report(json.dumps(report, indent=2, allow_nan=False) if args.json else text_report(report))
+            try:
+                print_now(json.dumps(report, indent=2, allow_nan=False) if args.json else text_report(report))
+            except OSError as error:
+                raise ReplayError(f'Cannot write the report: {error}') from None
     except ReplayError as error:
         parser.exit(1, f'{error}\n')
     except OSError as error:

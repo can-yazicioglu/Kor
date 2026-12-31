@@ -43,6 +43,15 @@ Verify real-stream startup/119/120-second observation coverage and that future t
 
 These are bounded-prototype software checks, not production resilience certification or a load-tested deployment guarantee.
 
+## Stream mode of the adapter
+
+- Run the stream against the real service in simulated time, with every line late by a random time up to the hold. The results must be those of the replay. Outages of up to three minutes and lost requests must change no score and no rule alert, and the result of an event taken later must be marked.
+- Send an event only when its time and its hold are over, a late batch as a whole in order, and everything that is held at once when the input ends. Hold at most 4,000 events, also when the server takes fewer than arrive.
+- Give every line of the input one line of output, a result or a reason, also for a repeated event and after a lost answer. When a signal or an error ends the stream, every event that it holds must still get one, except after a second Ctrl+C, and results that cannot be written must not keep the held events from the server. No reason and no message may repeat a submitted value.
+- Read the same lines as the replay, however the input is cut into pieces, and never hold a line over 16 KiB.
+- Try again after a busy, restarted or absent server, a cut answer and a clock that was set back, with longer and longer pauses. Stop at a wrong key, a wrong certificate and a program that is not Kör.
+- Test the exit codes, Ctrl+C once and twice, SIGTERM, ignored signals, closed standard streams, output that cannot be written, and TLS with the right and another certificate. The server must give the reason of a refusal only after the signature was checked.
+
 ## Offline replay
 
 - Compare every result of a recording with the live trusted route for the same events at the same times, refusals included. A shuffled recording must give the results of the sorted one, and events with the same time keep the order of their lines.

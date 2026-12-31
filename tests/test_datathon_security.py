@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -180,6 +181,21 @@ class DemoAuthorizationTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('openssl'),'OpenSSL is needed for the temporary local TLS fixture')
 class TLSTests(unittest.TestCase):
+    def check_stream_mode(self,port,cert):
+        """The stream mode of the adapter needs the certificate of the server, and never goes on without TLS."""
+        other=cert.parent/'other.pem'
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(cert.parent/'other-key.pem'),
+            '-out',str(other),'-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1'],
+            check=True,capture_output=True,timeout=15)
+        line=json.dumps(event(time.time))+'\n'
+        for ca,code,message in ((cert,0,'Kör took 1 event and refused 0 lines.'),(other,1,'CERTIFICATE_VERIFY_FAILED')):
+            result=subprocess.run([sys.executable,'-m','src.runtime.adapter','--stream','--port',str(port),'--tls-ca',str(ca)],
+                input=line.encode(),capture_output=True,timeout=8,cwd=ROOT,
+                env=dict(os.environ,SENTINEL_INGEST_SECRET='a'*64,PYTHONIOENCODING='utf-8'))
+            self.assertEqual(result.returncode,code,result.stderr)
+            self.assertIn(message,result.stderr.decode().splitlines()[-1])
+            self.assertIn(b'"result"' if code==0 else b'"refused"',result.stdout)
+
     def test_tls13_serves_validated_certificate_and_same_origin_demo(self):
         spec=importlib.util.spec_from_file_location('datathon_tls_server',ROOT/'app/serve.py')
         serve=importlib.util.module_from_spec(spec); spec.loader.exec_module(serve)
@@ -219,6 +235,7 @@ class TLSTests(unittest.TestCase):
                     env=dict(os.environ,SENTINEL_REVIEW_SECRET='b'*64))
                 self.assertEqual(failed.returncode,1)
                 self.assertNotIn('b'*64,failed.stdout+failed.stderr)
+                self.check_stream_mode(server.server_port,cert)
             finally:
                 server.shutdown();server.server_close();thread.join()
 

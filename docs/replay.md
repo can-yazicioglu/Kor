@@ -97,17 +97,19 @@ The rules flagged 10 of the 21 suspicious sessions and 2 of the 53 normal ones. 
 
 ## Record your events
 
-The events file holds one event on each line, in the JSON of the [event contract](event_contract.md) that the adapter sends. Kör never writes such a recording itself, so keep a copy where your adapter makes the events. The transport helper takes one event each time it runs. If your adapter prints that event on a single line, `tee` can keep it:
+The events file holds one event on each line, in the JSON of the [event contract](event_contract.md) that the adapter sends. Kör never writes such a recording itself, so keep a copy where your producer makes the events. If it prints them for the [stream mode](live_stream.md) of the adapter, `tee` can keep them:
 
 ```bash
-your-event-producer | tee -a events.jsonl | python3 -m src.runtime.adapter --port 8001
+your-event-producer | tee -a events.jsonl | python3 -m src.runtime.adapter --stream
 ```
+
+Without a live stream, write them to the file only.
 
 The report shows what the live stream would have done only if the recording:
 
 - **is complete.** It holds every login and MFA event of one customer, successful ones too. The rules count failures and compare them with successes, so a missing event changes their result.
 - **holds the context of that moment.** A device that is known today may have been new when the event happened. Missing history stays `null`. `attempts_2m` and `distinct_accounts_2m` can always be `null`, because the engine counts them itself.
-- **has the time at which each event happened.** The replay uses this time as the clock and sorts events that are out of order. The live stream refuses late events, so an adapter has to put them in order first. The report says how many there were and how late they came.
+- **has the time at which each event happened.** The replay uses this time as the clock and sorts events that are out of order. The live stream refuses late events, which is why the [stream mode](live_stream.md) of the adapter puts them in order first. The report says how many there were and how late they came.
 
 The recording is your own file, and Kör's five-minute retention does not apply to it. Keep it in your environment, limit who can read it, and delete it when you no longer need it.
 
@@ -162,7 +164,7 @@ The report holds no event, account, session or source identifier. It does show t
 
 ## What a replay cannot show
 
-- **Delays and refused requests.** The replay takes every event at the moment it happened. Live requests arrive a little later, and one over the request limit is refused and has to be sent again. The report counts the events over that limit, and replays them anyway.
+- **Delays and refused requests.** The replay takes every event at the moment it happened. Live requests arrive a little later, and one over the request limit is refused and has to be sent again, as the [stream mode](live_stream.md) does. The report counts the events over that limit, and replays them anyway.
 - **The first two minutes.** As after every live start, they have no scores and no alert for spraying.
 - **Independent samples.** The 95% intervals treat every session as independent. The sessions of one attack are not, so the real uncertainty is larger.
 - **Other customers and other periods.** The numbers hold for this recording, and for the model, policy and rules in the last line of the report.

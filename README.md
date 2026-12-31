@@ -111,6 +111,7 @@ Use invented values only. The published MFA code illustrates a flow; it is **not
 | **Bounded work** | Request deadlines, worker/body/event limits, four password-check slots and exponential retry delays. |
 | **Evidence workbench** | Compare 30/60/120-second rule evidence and changes within one account/session without extending retention. |
 | **Provider boundary** | Signed, replay-protected events with separate producer/reviewer keys; recommendations only, in shadow mode. |
+| **Live stream** | Send sign-in events as they happen. The adapter puts late events back in order, waits while the server is busy or restarts, and prints a result or the reason of a refusal for every event. [Stream guide](docs/live_stream.md) |
 | **Offline replay** | Run a recording of sign-in events through the live engine without a server and see how many it would flag, by rule and by context. With review labels, also the missed attacks and the false alarms of each scenario. [Replay guide](docs/replay.md) |
 | **Responsible release** | Frozen synthetic evaluations, attack-specific audit and a loader that refuses the blocked candidate. |
 | **Portable C scoring** | A C11 library and `kor-score` command line tool that reproduce the default model's scores, reasons and abstentions from its model file, and, with the reliability policy, the calibrated score that the app shows and the policy's action for that score. It installs as a static or shared library with pkg-config and CMake package files, and its GCC and Clang builds on Linux add stack protection, fortified libc calls and full RELRO by default. [C library guide](native/README.md) |
@@ -153,6 +154,7 @@ The password reference contains **12,526 entries from two pinned password-only d
 | **Default model** | Complete-context scores are available, but no threshold met the predefined false-positive/recall targets. **Review is the current fallback, including normal logins.** |
 | **Tuning candidate** | Better synthetic ranking, but **0/108 and 0/115 scored suspicious-success sessions detected** in two final cohorts. **Release blocked; not the default model.** |
 | **Demo context safeguard** | Combined new device/network/unusual context triggers an illustrative rule. Its substantial benign VPN/travel overlap is measured; it is **disabled on trusted ingestion**. |
+| **Live stream** | In the tests, events that arrive within the hold time, and outages of the server of less than three minutes, change no score and no rule alert, compared with the replay. The [stream guide](docs/live_stream.md#when-the-server-is-away) names the exceptions, such as a restart of the server. Only invented events have been streamed, no real sign-ins. |
 | **Offline replay** | In the tests, every result for the example recording and for random events equals the result of the live service. Only invented and synthetic events have been replayed, no real sign-ins. |
 | **Portable C scoring** | Matches Python bit for bit on all 20,000 synthetic CSV rows and the golden vectors, for model scores and calibrated scores alike, with GCC 13 and Clang 18 on x86-64 and 64-bit ARM Linux, and with GCC 13 for the big-endian s390x target under QEMU user-mode emulation. It accepts and refuses the same 82 edited reliability policies as the Python runtime, apart from one documented stricter case. The stated tolerance is 1e-12. It has not been run on IBM Z hardware. |
 | **Production and IBM Z** | No customer pilot, real IdP, IBM Z hardware execution, Secure Execution attestation or quantum-safe integration has been verified. |
@@ -174,12 +176,13 @@ That is an engineering and product contribution, **not a claim of a new ML algor
 | [Company demo walkthrough](docs/company_demo.md) | [Identity-provider integration](docs/runtime_integration.md) |
 | [Evidence workbench](docs/evidence_workbench.md) | [Model experiments and blocked release](docs/model_tuning.md) |
 | [Originality assessment](docs/originality.md) | [Test plan and security review](docs/test_plan.md) |
-| [Replay recorded events](docs/replay.md) | [Event contract](docs/event_contract.md) |
+| [Stream events as they happen](docs/live_stream.md) | [Event contract](docs/event_contract.md) |
+| [Replay recorded events](docs/replay.md) | [Retention policy](docs/retention_policy.md) |
 | [Development and reproduction](docs/development.md) | [Responsible security reporting](SECURITY.md) |
 
 ```text
 app/           Vela portal, evidence workbench, local HTTP server
-src/runtime/   Ephemeral state, risk policy, verified event ingestion, offline replay
+src/runtime/   Ephemeral state, risk policy, verified event ingestion, live stream, offline replay
 src/models/    Model evaluation, calibration and release checks
 models/        Runtime artifacts and blocked-candidate decision
 data/          Synthetic CSVs and public password-reference artifact

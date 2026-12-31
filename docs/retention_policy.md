@@ -8,6 +8,7 @@ This policy distinguishes synthetic development files, historical CSV memory, cu
 | Demo username/password/MFA code | Transient request/verification only | Form cleared immediately; server does not store/log raw values or event-password hashes |
 | Demo handle, derived context/events/results | Hard five-minute demo lifetime; 500 events per demo; 32 demos | Synchronous expiry on access, explicit reset and server cleanup |
 | Trusted events with the index of their IDs and tokens, result/peak and human-review labels | Rolling five minutes | Ingest/snapshot/feedback expiry and server cleanup |
+| Events in the [stream mode](live_stream.md) of the adapter | In the memory of its process until the server takes them, or until they are five minutes old. At most 4,000 held events and 1,000 lines read ahead. The IDs of taken events for five minutes | The memory ends with the process. Results go to standard output, and the adapter writes no file |
 | Successful signed-request nonces | 120 seconds; at most 10,000 | Server cleanup; new requests rejected at capacity |
 | All retained events across demos and trusted stream | At most 5,000; separate 1,000 demo / 4,000 trusted budgets | New work rejected at capacity; no silent event dropping to undercount attacks |
 | MFA challenge binding | One random challenge ID per pending sign-in; at most 120 seconds and five failed checks | Replaced by the next valid login/simulation, consumed on success/exhaustion, reset or expiry |

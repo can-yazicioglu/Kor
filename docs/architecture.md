@@ -32,7 +32,8 @@ The [evidence workbench](evidence_workbench.md) reads the existing expiring stor
 ## 2. General trusted event ingestion
 
 ```text
-Customer IdP → provider-specific validating adapter → opaque event + producer HMAC
+Customer IdP → provider-specific validating adapter → opaque event
+             → optional stream mode: order, wait, retry → producer HMAC
              → loopback ingestion → schema / timestamp / replay validation
              → ordered runtime → shadow recommendation + aggregate monitoring
 Independent human reviewer → separate reviewer HMAC → review / aggregate metrics
@@ -53,6 +54,8 @@ The trusted stream can hold 4,000 events, and `RiskEngine` goes through all of t
 Additional descriptive signals distinguish failed and successful account breadth at a source, failing sources against an account, account/source failure ratios, and same-account timing gaps. Empty denominators or insufficient gap support remain `null`; incomplete-window ratios describe only the observed sample, not complete-window lower bounds. These signals do not change the baseline CSV or enter the original model. Gap statistics have no action-policy effect. The exact fields and assumptions are in the [event contract](event_contract.md).
 
 Events are globally nondecreasing in time. Any event timestamp ahead of the receiving server clock is rejected, even within the HMAC freshness allowance, without advancing the ordering watermark. A retained session UUID belongs to one account; cross-account reuse is rejected before risk state changes.
+
+The [stream mode](live_stream.md) of the adapter, `EventStream` in `src/runtime/event_stream.py`, brings a continuous source into this order. A thread reads the lines of standard input, and `EventStream` keeps their events in a heap, the earliest first, and sends each one when its hold time is over, one request at a time. It tells a request that never reached the server from one whose answer was lost. After a lost answer, an event that the server then calls a duplicate counts as taken, and if the server never answers, the reason says that it may have taken the event. `EventStream` gives up on an event after five minutes, and on the server when an answer does not come from Kör or the key is wrong. It keeps events in memory only.
 
 The [offline replay](replay.md) runs a recording of trusted events through the same service object and engine, without a server, with the time of each event as the clock. `src/runtime/replay.py` checks every line against the event contract, puts the events in the order of their times and keeps only their positions in memory, unless the recording comes through a pipe. `src/runtime/replay_report.py` counts the results in one small record for each session, and compares them with review labels when the user gives some. Labels and scenario names never reach the engine. The replay opens no connection and changes no policy.
 

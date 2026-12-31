@@ -42,8 +42,8 @@ class Clock:
 
 
 @contextmanager
-def local_server(runtime, handler=None, **options):
-    server = serve.DemoServer(('127.0.0.1', 0), handler or serve.DemoHandler,
+def local_server(runtime, handler=None, port=0, **options):
+    server = serve.DemoServer(('127.0.0.1', port), handler or serve.DemoHandler,
                               runtime=runtime, **options)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -369,6 +369,38 @@ class RuntimeHardeningTests(unittest.TestCase):
                             self.assertEqual((status, answer), (400, {'error': error, 'reason': reason}))
                         else:
                             self.assertEqual((status, answer), (400, {'error': 'Unexpected request fields.'}))
+
+    def run_adapter(self, port, arguments, payload):
+        """The exit code, output and messages of the adapter for one event, review or look at the metrics."""
+        output, messages = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'argv', ['adapter', '--port', str(port), *arguments]), \
+             patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))), \
+             patch.dict(os.environ, {'SENTINEL_INGEST_SECRET': self.producer_key, 'SENTINEL_REVIEW_SECRET': self.reviewer_key}), \
+             redirect_stdout(output), redirect_stderr(messages):
+            try:
+                code = adapter.main()
+            except SystemExit as end:
+                code = end.code
+        return code, output.getvalue(), messages.getvalue()
+
+    def test_the_adapter_shows_why_an_event_or_review_was_refused(self):
+        failed = 'Local shadow ingestion failed. Check readiness and the event contract.\n'
+        runtime = RuntimeService(secret=self.producer_key, review_secret=self.reviewer_key)
+        self.clock.value = time.time()
+        event, review = self.event(), {'event_id': str(uuid.uuid4()), 'label': 'normal'}
+        with local_server(runtime) as server:
+            code, output, messages = self.run_adapter(server.server_port, [], event)
+            self.assertEqual((code, json.loads(output)['result']['event_id'], messages), (None, event['event_id'], ''))
+            for arguments, payload, reason in (
+                    ([], event, 'Duplicate event_id within the retained replay window.\n'),
+                    ([], {}, 'Event fields do not match the trusted event contract.\n'),
+                    (['--review'], review, 'Feedback target is missing or expired.\n'), (['--review'], {}, '')):
+                with self.subTest(arguments=arguments, reason=reason):
+                    self.assertEqual(self.run_adapter(server.server_port, arguments, payload), (1, '', failed+reason))
+        # No server
+        for arguments, payload in (([], event), (['--review'], review), (['--metrics'], None)):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.run_adapter(server.server_port, arguments, payload), (1, '', failed))
 
     def test_metrics_adapter_uses_reviewer_secret_and_needs_no_stdin(self):
         # The subprocess signs with its real wall clock, so use the same clock
