@@ -337,6 +337,39 @@ class RuntimeHardeningTests(unittest.TestCase):
                 connection.assert_not_called()
                 self.assertNotIn('synthetic-private-marker', output.getvalue()+error.getvalue())
 
+    def test_an_authenticated_caller_gets_the_reason_of_a_refusal(self):
+        error = 'Event or review violates the trusted contract.'
+        first = self.event()
+        self.trusted('events', first)
+        cases = [('events', first, 'Duplicate event_id within the retained replay window.'),
+                 ('events', self.event(password='synthetic-private-marker'),
+                  'Event fields do not match the trusted event contract.'),
+                 ('events', self.event(source_token='synthetic-private-marker'),
+                  'source_token must be a server-generated opaque token.'),
+                 ('review', {'event_id': str(uuid.uuid4()), 'label': 'normal'}, 'Feedback target is missing or expired.'),
+                 ('review', {'event_id': first['event_id'], 'label': 'synthetic-private-marker'},
+                  'Feedback label must be independently reviewed normal or suspicious.'),
+                 ('review', {'event_id': first['event_id']}, None), ('metrics', {'any': 1}, None)]
+        with local_server(self.runtime) as server:
+            for operation, payload, reason in cases:
+                key = self.producer_key if operation == 'events' else self.reviewer_key
+                for used in (key, 'f'*64):
+                    body, headers = self.signed(operation, payload, used)
+                    client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                    try:
+                        client.request('POST', '/api/'+operation, body, {'Content-Type': 'application/json', **headers})
+                        response = client.getresponse()
+                        status, answer = response.status, json.loads(response.read())
+                    finally:
+                        client.close()
+                    with self.subTest(operation=operation, reason=reason, trusted=used == key):
+                        if used != key:
+                            self.assertEqual((status, answer), (401, {'error': 'Event authentication failed.'}))
+                        elif reason:
+                            self.assertEqual((status, answer), (400, {'error': error, 'reason': reason}))
+                        else:
+                            self.assertEqual((status, answer), (400, {'error': 'Unexpected request fields.'}))
+
     def test_metrics_adapter_uses_reviewer_secret_and_needs_no_stdin(self):
         # The subprocess signs with its real wall clock, so use the same clock
         # boundary here instead of this class's deliberately fixed unit clock.

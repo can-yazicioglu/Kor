@@ -52,6 +52,8 @@ Use HMAC-SHA256 with the UTF-8 secret string as key. Send lowercase hex digest i
 
 Signed requests more than 30 seconds from the server clock are rejected. This transport tolerance does not allow future event timestamps: any event ahead of the receiver clock is rejected without advancing ordering. Successful nonces remain reserved for 120 seconds. Duplicate retained event IDs and cross-account session-UUID reuse are rejected independently. Event order must be nondecreasing; a provider with out-of-order delivery needs a bounded local ordering buffer and must preserve original UTC event times. Do not retimestamp old events to bypass retention/replay checks. To run recorded events, use the [offline replay](replay.md).
 
+When the risk engine refuses a correctly signed event or review, the 400 answer has a `reason` next to its `error`, such as `Late events are rejected; ingestion timestamps must be nondecreasing.` These are fixed texts for logs and people. They can name a field of the contract and never repeat submitted data.
+
 Trusted routes reject browser Origin headers. Demo routes require `X-Sentinel-Demo: 1`, JSON and a matching Origin when present; they use independent random handles and cannot affect the trusted event stream. Host restrictions, no CORS, no-store responses and no request logging apply throughout.
 
 ## Shadow operation and review

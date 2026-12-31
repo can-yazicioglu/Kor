@@ -22,6 +22,7 @@ from src.models.calibrate_reliability import validate_policy
 from src.security.password_check import PasswordChecker
 from src.runtime.indexed_risk import IndexedRiskEngine
 from src.runtime.context_guard import GuardedRiskEngine
+from src.runtime.risk import EventValidationError
 from src.security.demo_auth import verify_demo_password
 from src.security.receipts import DecisionReceipt
 
@@ -60,11 +61,12 @@ CONTEXTS = {
 
 
 class APIError(ValueError):
-    def __init__(self, status, message, *, code=None, retry_after=None):
+    def __init__(self, status, message, *, code=None, retry_after=None, reason=None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.retry_after = retry_after
+        self.reason = reason
 
 
 class RateLimiter:
@@ -551,6 +553,9 @@ class RuntimeService:
                     raise APIError(404, 'Unknown ingestion operation.')
             except APIError:
                 raise
+            except EventValidationError as error:
+                # A fixed text of the risk engine. It can name a field, but never repeats submitted data.
+                raise APIError(400, 'Event or review violates the trusted contract.', reason=str(error)) from None
             # OverflowError: a JSON integer too large for a float in a numeric feature.
             except (ValueError, TypeError, KeyError, OverflowError):
                 raise APIError(400, 'Event or review violates the trusted contract.') from None

@@ -363,6 +363,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                 payload['code'] = error.code
             if error.retry_after is not None:
                 payload['retry_after_seconds'] = error.retry_after
+            if error.reason is not None:
+                payload['reason'] = error.reason
             self.respond(error.status, 'application/json; charset=utf-8', json.dumps(payload).encode(), retry_after=error.retry_after)
         except (TimeoutError, OSError):
             self.close_connection = True
