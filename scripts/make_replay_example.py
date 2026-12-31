@@ -98,7 +98,7 @@ class Morning:
         self.session(52, 's', ATTACKER, 'stolen_password', staff[15], label='suspicious')
         self.session(90, 's', NEARBY_ATTACKER, 'stolen_password', staff[18], label='suspicious')
 
-    def lines(self):
+    def lines(self, start=START):
         """The events in the order of their times, with the history that a producer would know then, and the labels."""
         events, labels, logins = [], [], {}
         for seconds, event, label, scenario in sorted(self.events, key=lambda entry: entry[0]):
@@ -112,7 +112,7 @@ class Morning:
                         'attempts_1h': sum(seconds-then < 3600 for then, _ in history),
                         'failed_ratio_24h': round((1+failures)/(24+len(history)), 4) if known else None,
                         **event['features']}
-            time = (START+timedelta(seconds=seconds)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+            time = (start+timedelta(seconds=seconds)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
             events.append({'event_id': event['event_id'], 'event_ts_utc': time, **event, 'features': features})
             labels.append({'event_id': event['event_id'], 'label': label, 'scenario': scenario})
         return events, labels

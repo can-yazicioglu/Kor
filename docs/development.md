@@ -37,7 +37,7 @@ Python coverage includes real ephemeral HTTP requests, signed ingestion, replay/
 
 The [GitHub Actions workflow](../.github/workflows/tests.yml) runs these suites with pinned action commits. Current recorded totals and residual risks are in the [security review](security_review.md). Passing tests are not a production security certification.
 
-## Replay example
+## Examples of the replay and the stream mode
 
 The [replay guide](replay.md) shows the report of the example recording in `docs/examples/`. Tests check that the script below still writes that recording and that the guide shows its real report. After a change to the script, the engine or the report, run both commands and copy the report into the guide:
 
@@ -45,6 +45,8 @@ The [replay guide](replay.md) shows the report of the example recording in `docs
 python scripts/make_replay_example.py
 python -m src.runtime.replay docs/examples/replay-events.jsonl --labels docs/examples/replay-labels.jsonl
 ```
+
+`scripts/live_example.py` prints new events of the same kind as they happen, for the [stream mode](live_stream.md) of the adapter. A test streams them in simulated time and requires that all are taken.
 
 ## C scoring library
 

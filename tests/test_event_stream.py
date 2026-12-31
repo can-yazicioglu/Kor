@@ -32,6 +32,8 @@ from test_runtime_hardening import local_server
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = 'a'*64
+with patch.object(sys, 'path', [str(ROOT/'scripts'), *sys.path]):
+    import live_example
 
 
 def happened(record):
@@ -931,3 +933,53 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(self.call('--stream', '--port', server.server_port, stdin=stdin, stdout=None),
                              (0, '', 'Kör took 1 event and refused 0 lines.\n'))
             self.assertEqual([signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)], handlers)
+
+
+class ExampleTests(unittest.TestCase):
+    def example(self, seed):
+        example = live_example.Minute()
+        example.random = random.Random(seed)
+        example.play()
+        return [(due-START.timestamp(), json.loads(line)) for due, line in example.deliveries(START.timestamp())]
+
+    def test_the_example_needs_the_order_that_the_stream_restores(self):
+        for seed in range(20):
+            deliveries = self.example(seed)
+            live = Live(deliveries)
+            with self.subTest(seed=seed):
+                self.assertEqual(live.run(), {'taken': len(deliveries)})
+                # The guessed account is flagged from the eighth failure on.
+                self.assertEqual(Counter(line['result']['signals']['sequence_action_floor'] for line in live.output.values()),
+                                 {'monitor': len(deliveries)-3, 'review': 3})
+                self.assertGreater(Live(deliveries, hold=0).run()[LATE], 0)
+                self.assertLess(live.time, 60)
+
+    def test_the_example_prints_a_line_when_it_is_due(self):
+        clock, printed = [START.timestamp()], []
+
+        class Output(io.StringIO):
+            def write(self, text):
+                printed.extend((clock[0]-START.timestamp(), json.loads(line)) for line in text.splitlines() if line)
+
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch.multiple(live_example.time, time=lambda: clock[0], sleep=sleep), patch.object(sys, 'stdout', Output()):
+            for _ in range(2):
+                self.assertEqual(live_example.main(), 0)
+        self.assertEqual(len(printed), 2*len(self.example(0)))
+        for seconds, record in printed:
+            self.assertTrue(-.001 <= seconds-happened(record) <= live_example.LATEST)
+        # The server refuses an event that it already has, so a second run needs new ones.
+        self.assertEqual(len({record['event_id'] for _, record in printed}), len(printed))
+
+    def test_the_example_ends_quietly_with_the_adapter(self):
+        reader, output = os.pipe()
+        os.close(reader)
+        code = 'import live_example, time; time.sleep = lambda _: None; raise SystemExit(live_example.main())'
+        environment = {name: value for name, value in os.environ.items() if name != 'PYTHONUNBUFFERED'}
+        try:
+            result = subprocess.run([sys.executable, '-c', code], cwd=ROOT/'scripts', env=environment, stdout=output,
+                                    stderr=subprocess.PIPE, timeout=30)
+        finally:
+            os.close(output)
+        self.assertEqual((result.returncode, result.stderr), (1, b''))

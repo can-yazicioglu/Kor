@@ -6,6 +6,44 @@ The rules of the live stream count what happened in the two minutes before an ev
 
 The adapter needs only Python 3.10 or later and connects only to the server on the same computer. It enforces nothing and writes no file.
 
+## Try the example
+
+```bash
+export SENTINEL_INGEST_SECRET="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+python3 app/serve.py --port 8001 --disable-demo &
+python3 scripts/live_example.py | python3 -m src.runtime.adapter --stream
+```
+
+[`scripts/live_example.py`](../scripts/live_example.py) prints 24 invented sign-in events in less than a minute. Seven people sign in, while somebody guesses the password of one of them. Each line comes up to four seconds after its event, so some come after later ones.
+
+The server gives no scores in its first two minutes. Run the example again after that, here with [jq](https://jqlang.org) to see only the lines that need a look:
+
+```bash
+python3 scripts/live_example.py | python3 -m src.runtime.adapter --stream |
+  jq -c 'select(.result.signals.sequence_action_floor != "monitor") | [.line, .refused // .result.reasons[-1], .result.score]'
+```
+
+```text
+[20,"Repeated account failures in two minutes require review.",70]
+[22,"Repeated account failures in two minutes require review.",75]
+[23,"Repeated account failures in two minutes require review.",79]
+Kör took 24 events and refused 0 lines.
+```
+
+These are the eighth, ninth and tenth guess. With `--hold 0`, the adapter sends each event as soon as its line arrives, and the server refuses those that come after a later one:
+
+```text
+Kör took 20 events and refused 4 lines.
+
+Refused lines                                                                      lines  first line
+  Late events are rejected; ingestion timestamps must be nondecreasing.                3          10
+  MFA evidence requires a prior successful login in the same account and session.      1          16
+
+Late events came up to 4.0 seconds after they happened. --hold 4 waits for them.
+```
+
+`kill %1` stops the server.
+
 ## Connect your events
 
 ```bash
